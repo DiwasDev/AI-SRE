@@ -1,564 +1,517 @@
-# AI SRE Platform — Artifact 7: Data and Interface Specification
+# AI SRE Platform — Artifact 7: Data & Interface Specification
 
-**Layer 7 — Data Architecture, APIs & Event Design** · Built from: [Artifact 4: Functional & Non-Functional Requirements](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/functional_and_non_functional_requirements.md), [Artifact 5: Threat Modeling](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/threat_modeling.md), and [Artifact 6: System Architecture](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/system_architecture.md) · *Concrete relational schema and contracts implemented in [db/schema.sql](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/db/schema.sql), [db/models.py](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/db/models.py), and [db/schemas.py](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/db/schemas.py).*
+**Layer 7 — Data Architecture, APIs & Event Design** · Built from [Artifact 4: FR & NFR](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/functional_and_non_functional_requirements.md), [Artifact 5: Threat Model](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/threat_modeling.md), [Artifact 6: System Architecture](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/system_architecture.md), and [Layer 7 Conversation Log](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/conversation%20log/layer7_conversation_log.md) *(conflicts tracked in [changes/conflicts.md](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/changes/conflicts.md))*.
 
----
-
-## Executive Narrative: How Layer 7 Fits Together
-
-Layers 4–6 established **what** the platform must do (SLAs, safety caps, 9-state lifecycle, zero AI SQL), **what threatens it** (prompt injection, tampered patches, credential leaks, duplicate deploys), and **how the runtime processes are split** (`api`, `worker`, and `executor` coordinated by PostgreSQL and Temporal).
-
-**Layer 7 designs the durable memory and nervous system between those three processes.** Every design choice here solves one concrete engineering failure mode without introducing premature complexity (such as Kafka or microservice databases):
-
-```mermaid
-flowchart LR
-    Mon["Monitoring & Humans"] -->|"1. Pydantic Contracts<br/>+ Idempotency-Key"| API["FastAPI (api)"]
-    API -->|"2. One ACID TX:<br/>Domain Row + Outbox"| PG[("PostgreSQL 15+<br/>(Source of Business Truth)")]
-    PG -->|"3. Outbox Dispatcher<br/>(SKIP LOCKED)"| Temp["Temporal Server<br/>(Workflow Execution)"]
-    Temp -->|"4. Task Queues"| Work["worker & executor"]
-    Work -->|"5. OCC + Append-Only<br/>Audit Updates"| PG
-    PG -->|"6. CloudEvents<br/>SSE Stream"| Mon
-```
-
-### Deliberate Cross-Layer Refinements & Overrides Made in Layer 7
-
-| Decision | Earlier Baseline | Layer 7 Final Resolution |
-| :--- | :--- | :--- |
-| **Human Patch Rejection** | ADR-14 transitioned `AwaitingDeployApproval -> Cancelled` on rejection. | **Overridden:** `POST /reject` logs an immutable rejection and loops back to evidence $\rightarrow$ sandbox while `rejection_loops < 3` and within `$20 / 500k / 2h` caps; on the 3rd rejection, automated retries halt for human takeover. |
-| **Database Fixes by AI** | Layer 5 § 3 forbids direct AI SQL connections. | **Mediated via Git:** AI never touches a DB socket; schema changes are proposed strictly as **Alembic migration file diffs** (`ALEMBIC_MIGRATION_DIFF`), verified in sandbox, human-approved at the gate, and executed by CI/CD. |
-| **90-Day Artifact Retention** | Layer 4 § 4.15 mandated 90-day online retention without clarifying deletion vs. preservation. | **Archive, Never Overwrite/Delete:** Artifacts remain hot for 90 days (`archive_after`), then move to cold archival storage so forensic inspection and learning remain intact. |
-| **Multi-App Readiness vs. 1-App MVP** | Layer 2/5 restrict MVP runtime to 1 onboarded app (`403` others). | `services` + `environment` schema is multi-app ready from day one; MVP runtime simply restricts `services.is_active = true` to the onboarded app. |
+> [!TIP]
+> **How to read this document:** The main body breaks the design into small, readable diagrams, scannable reference tables, and contract summaries. Full copy-paste **PostgreSQL DDL** and **Pydantic v2** code live in the collapsible appendices at the bottom ([Appendix A](#appendix-a-full-postgresql-15-ddl) & [Appendix B](#appendix-b-full-pydantic-v2-contracts)), and an interactive `/show-me` visual companion is available in [show-me-layer7.html](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/show-me-layer7.html).
 
 ---
 
-## 1. The Domain Data Model: Following an Incident From Alert to Closure
+## Big Picture: How Data Flows Through the 3 Processes
 
-*Covers Worksheet § 7.1–7.2 (`Q7.1–Q7.17`, `Q7.18–Q7.23`) · Implemented in [db/schema.sql](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/db/schema.sql) and [db/models.py](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/db/models.py).*
-
-Instead of stuffing an entire investigation into one giant JSON document—or conversely inventing a separate table per log source—the database models **five clean lifecycle clusters** connected by strict Foreign Keys (`ON DELETE RESTRICT` so historical audits can never be orphaned).
-
-```mermaid
-erDiagram
-    %% ========================================================================
-    %% UNIFIED SELF-CONTAINED DATABASE MODEL (24 Tables, PostgreSQL 15+)
-    %% Legend: PK=Primary Key | FK=Foreign Key | UK=Unique Key | RESTRICT=No Delete
-    %% ========================================================================
-
-    SERVICES {
-        uuid service_id PK "Target application ID"
-        uuid org_id UK "Composite UK (org_id, slug)"
-        text slug UK "URL/API short name"
-        text display_name "Human-readable service name"
-        text repo_url "Read-only Git repository URL"
-        text default_branch "Default base branch (main)"
-        boolean is_active "MVP 1-app allow-list gate (403 if false)"
-        timestamptz created_at "Registration timestamp"
-    }
-
-    INCIDENTS {
-        uuid incident_id PK "UUIDv7 minted by api after 30m dedup"
-        uuid org_id UK "Partial active UK (org,svc,sig,env)"
-        uuid service_id FK "ON DELETE RESTRICT -> services"
-        enum environment UK "production | staging | canary"
-        enum state "9 canonical + 3 sub-statuses (ADR-14)"
-        int state_version "OCC lock version; aligns w/ timeline seq"
-        boolean needs_info "True if intake lacked commit/endpoint"
-        text external_alert_ref UK "Upstream alert ID (Partial UK non-null)"
-        text error_signature UK "Normalized error group key"
-        text symptom_summary "Sanitized human symptom headline"
-        text source_endpoint "Failing route/handler from intake"
-        text base_commit_sha "Git HEAD SHA at incident start"
-        uuid triggering_deploy_author_id "Blocks self-approval in approvals"
-        int occurrence_count "Incremented on 30m dedup hits"
-        int rejection_loops "0..3 human reject loops before escalation"
-        text temporal_workflow_id UK "Deterministic: inc-<incident_id>"
-        timestamptz detected_at "Upstream monitoring event time"
-        timestamptz created_at "DB commit time"
-        timestamptz updated_at "Last OCC state mutation time"
-        timestamptz closed_at "Nullable closure timestamp"
-    }
-
-    ARTIFACTS {
-        uuid artifact_id PK "Opaque ID exposed by API (hides path)"
-        uuid incident_id FK "ON DELETE RESTRICT -> incidents"
-        enum artifact_type "LOG|TRACE|PATCH_DIFF|SANDBOX|PROMPT|DOSSIER"
-        text storage_backend "local_volume (dev) | s3 (prod) - internal"
-        text storage_key UK "Private UUID blob key (never exposed)"
-        text content_type "Default text/plain + nosniff on API"
-        bigint size_bytes "Payload byte size >= 0"
-        char_64 sha256 "Integrity checksum"
-        boolean is_sanitized "True after secret scrubber pass"
-        timestamptz created_at "Upload timestamp"
-        timestamptz archive_after "90d hot retention -> cold archive"
-        timestamptz archived_at "Set on cold archive; NEVER deleted"
-    }
-
-    EVIDENCE_RECORDS {
-        uuid evidence_id PK "Unique telemetry observation ID"
-        uuid incident_id FK "ON DELETE RESTRICT -> incidents"
-        enum evidence_type "LOG | METRIC | TRACE | CONFIG_DIFF"
-        text source_system "datadog | prometheus | otel | git"
-        text source_locator "Exact allow-listed query or commit+path"
-        timestamptz query_window_start "Telemetry query start"
-        timestamptz query_window_end "Telemetry query end"
-        timestamptz observed_at "When failure happened in prod"
-        timestamptz collected_at "When worker fetched the record"
-        text collection_round "ROUND_1 | ROUND_2 | VERIFICATION"
-        enum collection_status "COLLECTED | NOT_CHECKED | TIMEOUT"
-        enum reliability_tier "PRIMARY_DIRECT | CORRELATED | INFERRED"
-        text summary "Short human/LLM summary"
-        jsonb payload "Pydantic-validated Log|Metric|Trace|Diff"
-        uuid artifact_id FK "Optional raw dump -> artifacts"
-        char_64 content_sha256 "Tamper-detection hash"
-        boolean is_sanitized "Secret-scrubbed flag"
-    }
-
-    HYPOTHESES {
-        uuid hypothesis_id PK "Candidate root cause ID"
-        uuid incident_id FK "ON DELETE RESTRICT -> incidents"
-        enum category "CANDIDATE (1..3) | OTHER_UNKNOWN (4)"
-        smallint rank_order UK "1..4 per incident (UK incident,rank)"
-        text candidate_cause "Proposed causal explanation"
-        enum confidence_rank "HIGH | MEDIUM | LOW (qualitative)"
-        enum status "ACTIVE | PROMOTED | PRUNED | FALSIFIED"
-        text next_differentiating_check "Next read query to falsify/confirm"
-        timestamptz created_at "Hypothesis creation time"
-    }
-
-    HYPOTHESIS_EVIDENCE_LINKS {
-        uuid hypothesis_id PK,FK "-> hypotheses (ON DELETE RESTRICT)"
-        uuid evidence_id PK,FK "-> evidence_records (ON DELETE RESTRICT)"
-        enum stance "FOR | AGAINST"
-        numeric effective_weight "Attribution weight default 1.00"
-        text rationale "Why evidence supports/refutes"
-    }
-
-    DIAGNOSES {
-        uuid diagnosis_id PK "Promoted read-only diagnosis ID"
-        uuid incident_id FK "ON DELETE RESTRICT -> incidents"
-        uuid selected_hypothesis_id FK "-> hypotheses"
-        int revision UK "1..N monotonic per incident"
-        boolean is_active "Partial UK: max 1 active per incident"
-        enum confirmation_status "CONFIRMED | LIKELY | INCONCLUSIVE"
-        enum confidence_rank "HIGH | MEDIUM | LOW"
-        text root_cause_summary "Read-only analytical conclusion"
-        jsonb rule_checks "ADR-11 ±30s deploy align & symbol match"
-        timestamptz created_at "Diagnosis synthesis timestamp"
-    }
-
-    DIAGNOSIS_EVIDENCE_LINKS {
-        uuid diagnosis_id PK,FK "-> diagnoses (requires >=1 timestamped)"
-        uuid evidence_id PK,FK "-> evidence_records"
-    }
-
-    PROPOSED_ACTIONS {
-        uuid action_id PK "Remediation option (separate from diagnosis)"
-        uuid incident_id FK "-> incidents"
-        uuid diagnosis_id FK "Nullable for Scope B (0 actions)"
-        text title "Short human-facing action title"
-        text summary "Scope & intent of proposed fix"
-        enum status "DRAFT|SANDBOX_PASSED|AWAITING|APPROVED|..."
-        timestamptz created_at "Proposal time"
-        timestamptz updated_at "Last status update"
-    }
-
-    ACTION_OPERATIONS {
-        uuid operation_id PK "Atomic step inside a proposed action"
-        uuid action_id FK "-> proposed_actions"
-        smallint sequence_order UK "1..N step order within action"
-        enum operation_type "CONFIG|CODE_PATCH|ALEMBIC_DIFF|CANARY|ROLLBACK"
-        text target_resource "Target service/file/deployment"
-        jsonb change_payload "Structured atomic operation spec"
-        jsonb rollback_spec "Deterministic undo instructions"
-        uuid idempotency_key UK "Shared across all retry attempts"
-        enum idempotency_mode "IDEMPOTENT | NON_IDEMPOTENT"
-        enum status "PENDING|DISPATCHED|SUCCEEDED|ORPHANED|..."
-    }
-
-    PATCHES {
-        uuid patch_id PK "Generated fix candidate ID"
-        uuid incident_id FK "-> incidents"
-        uuid diagnosis_id FK "-> diagnoses"
-        uuid action_id FK "-> proposed_actions"
-        smallint attempt_number "1..3 sandbox/patch loops"
-        text base_commit_sha "Git SHA diff was generated against"
-        text target_path "Target file path in repo"
-        char_64 env_hash "Target environment config hash"
-        text sandbox_branch "Ephemeral Docker test branch"
-        text unified_diff "Canonical UTF-8 LF diff (nullable if offloaded)"
-        uuid artifact_id FK "Large diff offload -> artifacts"
-        char_64 patch_sha256 "SHA-256 of canonical diff"
-        jsonb blast_radius "Affected endpoints, files & risk flags"
-        enum sandbox_status "PENDING | PASSED | FAILED | TIMEOUT"
-        uuid sandbox_report_id FK "Test harness output -> artifacts"
-        timestamptz created_at "Patch creation time"
-    }
-
-    PATCH_EVIDENCE_LINKS {
-        uuid patch_id PK,FK "-> patches"
-        uuid evidence_id PK,FK "-> evidence_records"
-    }
-
-    APPROVALS {
-        uuid approval_id PK "APPEND-ONLY trigger forbids UPDATE/DELETE"
-        uuid incident_id FK "-> incidents"
-        uuid action_id FK "-> proposed_actions"
-        uuid patch_id FK "-> patches"
-        uuid diagnosis_id FK "-> diagnoses"
-        uuid approver_user_id "Peer engineer ID from JWT session"
-        text approver_role "Approver | Administrator"
-        uuid triggering_deploy_author_id "CHECK: approver != triggering_author"
-        enum decision "PENDING|APPROVED|REJECTED|EXPIRED|INVALIDATED"
-        text decision_notes "Human rationale"
-        text rejection_category "Required on REJECTED (Q7.33)"
-        char_64 approved_hash_h0 "SHA256(base_sha+diff+path+env_hash) ADR-12"
-        text base_commit_sha "Bound Git commit at approval"
-        text target_path "Bound target file at approval"
-        char_64 env_hash "Bound env config hash at approval"
-        char_64 dossier_sha256 "Hash of reviewed dossier package"
-        uuid supersedes_approval_id FK "Self-FK for revocations/re-decisions"
-        timestamptz requested_at "When dossier entered human queue"
-        timestamptz decided_at "Human click timestamp"
-        timestamptz expires_at "decided_at + 1h TTL enforced by executor"
-    }
-
-    EXECUTION_ATTEMPTS {
-        uuid attempt_id PK "Lightweight child row per network retry"
-        uuid operation_id FK "-> action_operations (owns idempotency_key)"
-        uuid approval_id FK "-> approvals"
-        smallint attempt_number UK "1..N per operation"
-        text trigger_reason "INITIAL | RETRY_AFTER_PROBE"
-        boolean fingerprint_check_passed "Asserts H_live == H_0 & TTL <= 1h"
-        enum external_probe_status "ALREADY_RAN | NOT_EXECUTED | AMBIGUOUS"
-        enum status "PENDING|DISPATCHED|SUCCEEDED|ORPHANED_AMBIGUOUS"
-        text error_code "Normalized failure code"
-        timestamptz started_at "Attempt start time"
-        timestamptz finished_at "Attempt end time"
-    }
-
-    EXECUTION_OUTCOMES {
-        uuid outcome_id PK "APPEND-ONLY external CI/CD outcome"
-        uuid attempt_id FK "-> execution_attempts (1..2: ACK+TERMINAL)"
-        enum outcome_phase "DISPATCH_ACK | TERMINAL"
-        enum normalized_status "ACCEPTED_ASYNC|SUCCEEDED|FAILED|ROLLED_BACK"
-        smallint http_status_code "CI/CD HTTP response code"
-        text external_execution_ref "Upstream CI/CD pipeline run ID"
-        text deployed_ref "New deployed image/commit ref"
-        text rollback_ref "Pre-incident artifact ref for undo"
-        jsonb sanitized_payload_summary "Secret-scrubbed summary"
-        uuid raw_response_artifact_id FK "Full CI/CD logs -> artifacts"
-        char_64 response_sha256 "Response payload checksum"
-        timestamptz received_at "Outcome receipt time"
-    }
-
-    VERIFICATION_RECORDS {
-        uuid verification_id PK "Post-deploy health verification ID"
-        uuid incident_id FK "-> incidents"
-        uuid action_id FK "-> proposed_actions"
-        uuid outcome_id FK "-> execution_outcomes"
-        enum rollout_stage "CANARY_10_PCT | FULL_100_PCT"
-        timestamptz window_start "15-30m verification start"
-        timestamptz window_end "15-30m verification end"
-        jsonb baseline_vs_observed "5xx, p50/p95/p99 <=5%, DB pool, repro"
-        enum verdict "PASSED | DEGRADED | INCONCLUSIVE_TELEMETRY"
-        text verdict_reason "Human-readable pass/fail detail"
-        boolean rollback_triggered "True if canary degraded"
-        uuid rollback_action_id FK "Optional rollback -> proposed_actions"
-        timestamptz verified_at "Completion timestamp"
-    }
-
-    MODEL_ATTEMPTS {
-        uuid attempt_id PK "APPEND-ONLY LLM call audit ID"
-        uuid incident_id FK "-> incidents"
-        uuid logical_call_id UK "Groups retries (UK logical_call, num)"
-        smallint attempt_number UK "1..3 schema/fallback attempts"
-        text provider "anthropic | openai"
-        text model_id "Exact pinned model version"
-        boolean is_fallback "True if secondary provider used"
-        uuid prompt_artifact_id FK "Sanitized prompt -> artifacts"
-        uuid response_artifact_id FK "Sanitized response -> artifacts"
-        enum outcome_status "SUCCEEDED|SCHEMA_INVALID|SECRET_BLOCKED|..."
-        text validation_error "Pydantic error fed into retry"
-        int input_tokens "Prompt token count"
-        int output_tokens "Completion token count"
-        numeric cost_usd "Actual settled USD"
-        int duration_ms "Latency (120s hard timeout)"
-        timestamptz created_at "Invocation timestamp"
-    }
-
-    INCIDENT_BUDGETS {
-        uuid incident_id PK,FK "1-to-1 -> incidents (SELECT FOR UPDATE)"
-        numeric hard_cap_usd "Default $20.0000 ceiling"
-        int hard_cap_tokens "Default 500,000 tokens ceiling"
-        int hard_cap_calls "Default 50 LLM calls ceiling"
-        numeric spent_usd "CHECK: spent + reserved <= hard_cap"
-        numeric reserved_usd "Active pre-auth holds"
-        int spent_tokens "Settled token total"
-        int reserved_tokens "Active reserved tokens"
-        int calls_used "Calls count <= hard_cap_calls"
-        timestamptz updated_at "Last settlement time"
-    }
-
-    ORG_MONTHLY_BUDGETS {
-        uuid org_id PK "Composite PK (org_id, budget_period)"
-        text budget_period PK "YYYY-MM billing month"
-        numeric hard_cap_usd "Monthly org spend ceiling"
-        numeric spent_usd "CHECK: spent + reserved <= hard_cap"
-        numeric reserved_usd "Active org-wide holds"
-        timestamptz updated_at "Last update time"
-    }
-
-    BUDGET_RESERVATIONS {
-        uuid reservation_id PK "Pre-auth hold before LLM invocation"
-        uuid incident_id FK "-> incidents"
-        uuid org_id FK "Composite FK -> org_monthly_budgets"
-        text budget_period FK "YYYY-MM billing month"
-        uuid logical_call_id UK "1-to-1 with logical LLM call"
-        int reserved_input_tokens "Estimated input tokens"
-        int reserved_output_tokens "Max output tokens"
-        numeric reserved_cost_usd "Estimated hold amount"
-        numeric actual_cost_usd "Settled exact amount"
-        enum status "RESERVED -> SETTLED | RELEASED | EXPIRED"
-        timestamptz expires_at "3-minute hold TTL"
-        timestamptz created_at "Reservation timestamp"
-        timestamptz settled_at "Final settlement timestamp"
-    }
-
-    INCIDENT_TIMELINE {
-        uuid event_id PK "UUIDv7 CloudEvents 'id' (APPEND-ONLY)"
-        uuid incident_id FK "-> incidents"
-        int sequence_number UK "1..N per incident (no global lock)"
-        text specversion "CloudEvents 1.0"
-        text source "ai-sre/api | worker | executor (no dest)"
-        text event_type "e.g. ai_sre.incident.state_changed.v1"
-        text actor "Actor or service identity"
-        text action_summary "Sanitized milestone summary for UI"
-        enum from_state "Previous incident_state"
-        enum to_state "Next incident_state"
-        int step_duration_ms "Step latency"
-        numeric step_cost_usd "Step LLM cost"
-        uuid_arr artifact_ids "Referenced artifact UUIDs"
-        text traceparent "W3C OTel trace context"
-        jsonb data "Thin event payload"
-        timestamptz occurred_at "Event creation timestamp"
-    }
-
-    OUTBOX_EVENTS {
-        uuid outbox_id PK "Transactional Outbox queue row"
-        uuid incident_id FK "-> incidents"
-        uuid event_id UK "Matches CloudEvent ID"
-        int sequence_number "Event sequence for ordering"
-        text destination_kind "TEMPORAL_START | FANOUT_EVENT"
-        text event_type "Dispatch event type"
-        jsonb payload "Dispatch/notification envelope"
-        enum status "PENDING -> DELIVERED | DEAD_LETTER"
-        smallint retry_count "0..N exponential backoff (4s, 8s, 16s)"
-        timestamptz next_attempt_at "Partial index WHERE status=PENDING"
-        text last_error "Last Temporal/sink failure"
-        timestamptz created_at "Committed in same TX as incidents"
-        timestamptz delivered_at "Marked after Temporal/sink ACK"
-    }
-
-    PROCESSED_EVENTS {
-        text consumer_name PK "slack_notifier | metrics | sse_fanout"
-        uuid event_id PK "Inbox PK prevents duplicate consumer runs"
-        timestamptz processed_at "Idempotent completion time"
-    }
-
-    IDEMPOTENCY_RECORDS {
-        uuid idempotency_key PK "Client-generated UUID header"
-        text endpoint PK "Composite PK (key, endpoint)"
-        char_64 request_hash "SHA-256 body check -> 409 on mismatch"
-        smallint response_status "Cached HTTP status code"
-        jsonb response_json "Cached response body"
-        timestamptz created_at "Original request time"
-        timestamptz expires_at "24-hour replay TTL"
-    }
-
-    %% ========================================================================
-    %% RELATIONSHIPS
-    %% ========================================================================
-
-    SERVICES ||--o{ INCIDENTS : "1-app MVP gate (is_active)"
-    INCIDENTS ||--|| INCIDENT_BUDGETS : "enforces $20/500k cap"
-    INCIDENTS ||--o{ BUDGET_RESERVATIONS : "holds pre-auth spend"
-    ORG_MONTHLY_BUDGETS ||--o{ BUDGET_RESERVATIONS : "enforces monthly cap"
-    INCIDENTS ||--o{ ARTIFACTS : "offloads large blobs (90d archive)"
-
-    INCIDENTS ||--o{ EVIDENCE_RECORDS : "collects sanitized telemetry"
-    ARTIFACTS ||--o{ EVIDENCE_RECORDS : "stores raw excerpts"
-    INCIDENTS ||--o{ HYPOTHESES : "evaluates 3 candidate + 1 unknown"
-    HYPOTHESES ||--o{ HYPOTHESIS_EVIDENCE_LINKS : "links FOR/AGAINST"
-    EVIDENCE_RECORDS ||--o{ HYPOTHESIS_EVIDENCE_LINKS : "attributed to"
-
-    INCIDENTS ||--o{ DIAGNOSES : "stores revisions 1..N (1 active)"
-    HYPOTHESES ||--o{ DIAGNOSES : "promoted conclusion"
-    DIAGNOSES ||--o{ DIAGNOSIS_EVIDENCE_LINKS : "cites >=1 evidence"
-    EVIDENCE_RECORDS ||--o{ DIAGNOSIS_EVIDENCE_LINKS : "grounds diagnosis"
-
-    INCIDENTS ||--o{ PROPOSED_ACTIONS : "plans remediation"
-    DIAGNOSES ||--o{ PROPOSED_ACTIONS : "justifies (0..N Scope B)"
-    PROPOSED_ACTIONS ||--|{ ACTION_OPERATIONS : "decomposes atomic steps"
-    PROPOSED_ACTIONS ||--o{ PATCHES : "packages canonical diff"
-    DIAGNOSES ||--o{ PATCHES : "traces fix to cause"
-    ARTIFACTS ||--o{ PATCHES : "stores diff & sandbox report"
-    PATCHES ||--o{ PATCH_EVIDENCE_LINKS : "links supporting telemetry"
-    EVIDENCE_RECORDS ||--o{ PATCH_EVIDENCE_LINKS : "justifies patch"
-
-    INCIDENTS ||--o{ APPROVALS : "append-only gate history"
-    PROPOSED_ACTIONS ||--o{ APPROVALS : "authorizes plan"
-    PATCHES ||--o{ APPROVALS : "locks diff via H_0"
-    DIAGNOSES ||--o{ APPROVALS : "binds diagnosis"
-    APPROVALS ||--o| APPROVALS : "supersedes_approval_id"
-
-    ACTION_OPERATIONS ||--o{ EXECUTION_ATTEMPTS : "shares idempotency_key"
-    APPROVALS ||--o{ EXECUTION_ATTEMPTS : "authorizes retry"
-    EXECUTION_ATTEMPTS ||--o{ EXECUTION_OUTCOMES : "records ACK + TERMINAL"
-    ARTIFACTS ||--o{ EXECUTION_OUTCOMES : "stores CI/CD raw output"
-    EXECUTION_OUTCOMES ||--o{ VERIFICATION_RECORDS : "verifies canary/full"
-    PROPOSED_ACTIONS ||--o{ VERIFICATION_RECORDS : "evaluates & links rollback"
-
-    INCIDENTS ||--o{ MODEL_ATTEMPTS : "append-only LLM audit"
-    ARTIFACTS ||--o{ MODEL_ATTEMPTS : "stores prompt/response blobs"
-
-    INCIDENTS ||--o{ INCIDENT_TIMELINE : "append-only seq 1..N (SSE source)"
-    INCIDENTS ||--o{ OUTBOX_EVENTS : "same-TX Temporal dispatch"
-```
-
-### 1.1 Intake & Scope (`services`, `incidents`)
-
-**Why it exists:** External monitoring alerts arrive with noisy, vendor-specific payloads and frequent retries. If we let webhooks invent IDs or insert free-text service names (`"payments-prod"` vs `"payments"`), deduplication and metrics fracture immediately.
-
-- **Single authoritative `incident_id` (`UUIDv7`):** Minted at `api` *only after* checking a 30-minute active composite deduplication key `(org_id, service_id, error_signature, environment)`. Because `UUIDv7` starts with a millisecond timestamp, PostgreSQL B-tree indexes stay chronological without needing a central sequence lock.
-- **Deterministic Temporal linkage:** `temporal_workflow_id` is stored directly on `incidents` as `"inc-{incident_id}"` (always 1-to-1).
-- **Schema ready for scale, safe for MVP:** `services` holds registered applications while `environment` is a strict enum (`production | staging | canary`). For MVP, `services.is_active` gates intake to the single onboarded app (`403` otherwise); adding 100 more services later requires zero schema migrations.
-
-### 1.2 Investigation & Causal Reasoning (`evidence_records`, `hypotheses`, `diagnoses`)
-
-```mermaid
-flowchart LR
-    Raw["Logs / Metrics / Traces / Diffs"] -->|"Pre-LLM Scrub"| Env["evidence_records<br/>Common Columns + Typed JSONB"]
-    Raw -->|"Large Payload"| Blob[("artifacts<br/>(90d Online -> Archive)")]
-    Env -->|"Linked FOR / AGAINST"| Hyp["hypotheses<br/>(Max 3 CANDIDATE + 1 OTHER_UNKNOWN)"]
-    Hyp -->|"ADR-11 Rule Checks + Sandbox"| Diag["diagnoses<br/>(Read-Only Cause, Revision 1..N)"]
-```
-
-- **Why one polymorphic `evidence_records` table instead of three:** Putting metrics into wide per-metric columns forces `ALTER TABLE` every time a team adds a new Prometheus metric, while splitting logs, traces, and metrics into separate tables breaks uniform provenance queries. Instead, **every** telemetry piece shares one queryable SQL envelope (`evidence_id`, `incident_id`, `evidence_type`, `source_system`, `source_locator`, `observed_at`, `collected_at`, `collection_round`, `collection_status`, `content_sha256`, `is_sanitized`, `artifact_id`) and stores type-specific attributes in a Pydantic-validated `JSONB payload` (`LogPayload | MetricPayload | TracePayload | ConfigDiffPayload`).
-- **Provenance survives log expiration:** Storing *where* telemetry came from (`source_locator`), *when it happened in prod* vs *when we fetched it* (`observed_at` vs `collected_at`), and its scrubbed excerpt / `content_sha256` ensures `Diagnosis Reviewer` and postmortem humans can verify claims even after upstream Datadog logs expire.
-- **Disciplined uncertainty in `hypotheses`:** Capped at 3 `CANDIDATE` rows plus 1 mandatory `OTHER_UNKNOWN` bucket using qualitative `confidence_rank` (`HIGH | MEDIUM | LOW`), rather than uncalibrated floating-point percentages that give false precision. Evidence attaches via `hypothesis_evidence_links` (`FOR | AGAINST`, `effective_weight`).
-- **Diagnosis $\neq$ Action:** `diagnoses` is a strictly analytical, read-only conclusion produced inside `worker` (`CONFIRMED_ROOT_CAUSE | LIKELY_ROOT_CAUSE | INCONCLUSIVE` + `rule_checks` JSONB for ADR-11 `±30s` temporal & symbol verification). Keeping it separate from `proposed_actions` (`diagnosis_id` nullable FK) handles Scope B incidents cleanly: e.g., when a third-party vendor fails, you still get a diagnosis with **zero** remediation actions.
-
-### 1.3 Remediation, Patches & the Single Human Gate (`proposed_actions`, `action_operations`, `patches`, `approvals`)
-
-```mermaid
-sequenceDiagram
-    actor Peer as Peer Approver (not Deploy Author)
-    participant API as FastAPI (api)
-    participant DB as PostgreSQL (approvals)
-    participant Exec as AI Deployment Executor
-
-    API->>Peer: Show Review Dossier (unified_diff, blast_radius, sandbox report)
-    Peer->>API: POST /approve (patch_id, expected_patch_sha256, state_version)
-    API->>DB: Compute H_0 = SHA256(base_sha + diff + path + env_hash)
-    API->>DB: INSERT append-only approvals (APPROVED, expires_at = +1h)
-    Exec->>DB: Fetch approval & verify H_live == H_0 && now <= expires_at
-    Note over Exec: Any 1-byte tamper or git drift -> INVALIDATED!
-```
-
-- **Decomposed operations:** `proposed_actions` breaks remediation into ordered atomic steps in `action_operations` (`CONFIG_DIFF | CODE_PATCH | ALEMBIC_MIGRATION_DIFF | CANARY_DEPLOY | ROLLBACK`), each carrying its own `rollback_spec`, `idempotency_key`, and `idempotency_mode` (`IDEMPOTENT | NON_IDEMPOTENT`). Database schema fixes appear strictly as Git Alembic migration diffs reviewed by humans—never direct SQL.
-- **Canonical patches:** `patches` records the `base_commit_sha`, `target_path`, `env_hash`, sandbox branch, attempt (`1..3`), UTF-8 LF `unified_diff` (offloaded to `artifacts` if oversized), `patch_sha256`, and `blast_radius`.
-- **Tamper-evident approvals:** `approvals` enforces separation of duties at the database level (`CHECK (approver_user_id <> triggering_deploy_author_id)`), stores `approved_hash_h0` (ADR-12), `dossier_sha256`, `expires_at` (`decided_at + 1h`), and `rejection_category` (when rejected per Q7.33). Revoking or re-deciding inserts a new row pointing to `supersedes_approval_id`.
-
-### 1.4 Execution Retries, External Outcomes & Post-Deploy Verification
-
-- **Lightweight retry rows (`execution_attempts`):** Retrying after a network timeout does **not** clone evidence, diagnoses, or patches three times. Each try inserts one lightweight child row referencing the shared `action_operations.idempotency_key` and `approval_id`, tracking `fingerprint_check_passed` ($H_{\text{live}} == H_0$), `external_probe_status` (`ALREADY_RAN | NOT_EXECUTED | AMBIGUOUS`), and `trigger_reason`. `NON_IDEMPOTENT` steps never auto-retry blindly.
-- **Two-phase CI/CD capture (`execution_outcomes`):** Separate from read-only `evidence_records`, `execution_outcomes` records normalized statuses (`ACCEPTED_ASYNC | SUCCEEDED | FAILED | TIMED_OUT | ROLLED_BACK`) across both `DISPATCH_ACK` (`202 Accepted`) and `TERMINAL` completion, preserving `deployed_ref`, `rollback_ref`, scrubbed payload summary, and `response_sha256`.
-- **Sustained health proof (`verification_records`):** Stores both the pre-incident **Baseline** and 15–30 min **Observed** snapshot (`baseline_vs_observed` JSONB across 5xx rate, p50/p95/p99 latency $\le 5\%$, DB pool saturation, and original trigger repro) for `CANARY_10_PCT` and `FULL_100_PCT`. Telemetry outages yield `INCONCLUSIVE_TELEMETRY` (*silence $\neq$ healthy*), and degradations record `rollback_action_id`.
-
-### 1.5 Financial Holds, LLM Audit & Large Blobs
-
-- **Pre-authorization holds (`incident_budgets`, `org_monthly_budgets`, `budget_reservations`):** Static ceilings (`$20`, `500k` tokens, `50` calls) live in config defaults/columns, while live spend uses short `SELECT ... FOR UPDATE` locks to reserve estimated cost (`RESERVED` with 3-minute TTL) *before* calling an LLM and settles exact cost (`SETTLED` / `RELEASED` / `EXPIRED`) afterward—blocking concurrent workers from ever breaching `$20`.
-- **Full AI audit (`model_attempts`):** Every LLM call attempt (`1..3`, primary vs. fallback) logs `model_id`, `validation_error` (for schema-repair retries), exact token/USD metrics, `duration_ms` (`120s` timeout), and sanitized prompt/response `artifact_id` pointers.
-- **Central blob governance (`artifacts`):** Keeps gigabytes of raw logs, span trees, and 100k-token prompts out of relational rows. API consumers only see `artifact_id`; `storage_key` stays internal; `archive_after` transitions objects from hot storage to cold archive after 90 days—never overwritten or deleted.
-
----
-
-## 2. Database Engineering Guarantees
-
-*Covers Worksheet § 7.2 (`Q7.18–Q7.27`).*
-
-### 2.1 Concurrency Without Stalling Workers (`state_version` OCC vs. Row Locks)
-
-Two containers (`worker` and `api`, e.g., when an operator hits `/cancel` mid-investigation) can try to transition the same incident at the exact same second.
-
-```mermaid
-flowchart LR
-    Read["Worker reads incident:<br/>state=Investigating, version=4"] --> Work["LLM / Sandbox work<br/>(NO DB lock held!)"]
-    Work --> Write["UPDATE incidents SET state=..., version=5<br/>WHERE incident_id=:id AND state_version=4"]
-    Write --> Check{"Row count == 1?"}
-    Check -- Yes --> Commit["Commit + Timeline seq=5"]
-    Check -- "No (API cancelled to v5!)" --> Abort["409 Conflict / Abort Stale Write"]
-```
-
-- **Optimistic Concurrency Control (OCC)** on `incidents.state_version`: We **never** hold PostgreSQL row locks (`SELECT ... FOR UPDATE`) while waiting 60 seconds on an LLM or Docker sandbox, because that exhausts DB connection pools. Instead, lifecycle transitions check `WHERE state_version = :expected` and atomically increment `state_version` (which also stays 1-to-1 with `incident_timeline.sequence_number`).
-- **Short `SELECT ... FOR UPDATE` locks** are used *strictly* for sub-10ms atomic counters: 30-min deduplication checks, `budget_reservations`, and Outbox row claiming (`FOR UPDATE SKIP LOCKED`).
-
-### 2.2 Partial Unique Indexes & Trigger-Enforced Immutability
-
-- **Zero duplicate active alerts:** Partial unique index `uq_incidents_active_dedup` on `(org_id, service_id, error_signature, environment) WHERE state NOT IN ('Closed', 'Cancelled', 'Inconclusive')` guarantees at the database engine level that two simultaneous webhooks cannot mint two active incidents for the same outage.
-- **Tamper-proof audit ledgers:** `approvals`, `execution_outcomes`, `model_attempts`, and `incident_timeline` are locked down with `BEFORE UPDATE OR DELETE` PostgreSQL triggers (`prevent_append_only_mutation()`) plus revoked `UPDATE`/`DELETE` grants. Even a buggy worker cannot rewrite history.
-- **Zero-data-loss migrations:** Managed via versioned **Alembic** scripts run pre-start in CI/Compose, using the **Expand & Contract** pattern (add nullable column $\rightarrow$ backfill $\rightarrow$ deploy new code $\rightarrow$ drop legacy column in a subsequent release) backed by PITR snapshots.
-
----
-
-## 3. HTTP API Specification: Thin Receptionist & Strict Boundaries
-
-*Covers Worksheet § 7.3–7.4 (`Q7.28–Q7.41`) · Pydantic schemas in [db/schemas.py](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/db/schemas.py).*
-
-Per **ADR-13**, FastAPI inside the `api` process acts strictly as an unprivileged receptionist: it validates schemas, checks AuthN/AuthZ, commits PostgreSQL transactions, and signals Temporal—never executing LLM calls or Docker sandboxes.
+`api` (FastAPI), `worker` (AI + Sandbox), and `executor` (Production CI/CD) never call each other directly. Everything flows through **PostgreSQL** (business truth) and **Temporal** (workflow orchestration).
 
 ```mermaid
 flowchart TB
-    Mon["Monitoring Systems"] -->|"Webhook Bearer Key"| Intake["POST /api/v1/incidents (200 OK <= 500ms)"]
-    UI["Dashboard & Engineers<br/>(JWT Session + RBAC)"] -->|"GET (Viewer+)"| Reads["GET /incidents/{id}<br/>GET /incidents/{id}/timeline<br/>GET /incidents/{id}/timeline/stream (SSE)<br/>GET /patches/{pid} · /artifacts/{aid}/download"]
-    UI -->|"POST (Approver, non-author)"| Gates["POST /incidents/{id}/approve<br/>POST /incidents/{id}/reject<br/>POST /incidents/{id}/cancel"]
-    Infra["Docker Compose / Prometheus"] -->|"Unauthenticated / Internal"| Ops["GET /healthz (Liveness)<br/>GET /readyz (Readiness)<br/>GET /metrics (Prometheus)"]
+    Client["Monitoring Webhooks & Engineer UI"]
+    API["api (FastAPI)<br/>AuthN, RBAC, Pydantic, Idempotency"]
+    PG[("PostgreSQL 15+<br/>Source of Truth + Outbox")]
+    Temp["Temporal Server<br/>Workflow Engine"]
+    Work["worker & executor<br/>AI, Sandbox & CI/CD"]
+
+    Client -->|"1. HTTP JSON + Idempotency-Key"| API
+    API -->|"2. Single ACID TX: Domain Row + Outbox"| PG
+    PG -->|"3. Outbox Dispatcher (SKIP LOCKED)"| Temp
+    Temp -->|"4. Pull Tasks"| Work
+    Work -->|"5. OCC Update + Append-Only Audit"| PG
+    PG -->|"6. CloudEvents SSE Stream"| Client
 ```
 
-### 3.1 Endpoint Reference
+### Quick Navigation (All 9 Deliverables)
 
-| Method & Path | Caller / Min Role | Purpose & Key Contract Behavior |
+| Deliverable | Section | Core Design in One Line |
 | :--- | :--- | :--- |
-| `POST /api/v1/incidents` | Webhook Key | Validates 5 mandatory fields (`IntakePayloadSchema`); enforces `Idempotency-Key` + 30m composite dedup; commits `incidents` + `outbox_events` atomically; returns `200 OK` (`p95 <= 500ms`). Flags missing optional context as `needs_info`. |
-| `GET /api/v1/incidents/{id}` | `Viewer` | Reads current `state`, `state_version`, active diagnosis/patch refs, and `incident_budgets` spend directly from PostgreSQL. |
-| `GET /api/v1/incidents/{id}/timeline` | `Viewer` | Cursor pagination `?after_seq=0&limit=100` from `incident_timeline` (`sequence_number ASC`), returning sanitized summaries + `artifact_ids[]`. |
-| `GET /api/v1/incidents/{id}/timeline/stream` | `Viewer` | **SSE (`text/event-stream`)** real-time stream supporting `Last-Event-ID` catch-up replay. |
-| `GET /api/v1/incidents/{id}/patches/{pid}` | `Viewer` | Returns unified diff metadata, `patch_sha256`, `blast_radius`, `security_flags`, and opaque `artifact_id`. |
-| `GET /api/v1/artifacts/{aid}/download` | `Viewer` | RBAC-checked stream (`text/plain` + `X-Content-Type-Options: nosniff`) hiding internal `storage_key` (`local_volume` / `s3`). |
-| `POST /api/v1/incidents/{id}/approve` | `Approver` (Peer) | Verifies `approver != triggering_deploy_author_id`, checks `patch_id` + `expected_patch_sha256` + `state_version` (`409` on drift), records $H_0$ + 1h TTL, signals Temporal `HumanApprovalSignal`. |
-| `POST /api/v1/incidents/{id}/reject` | `Approver` | Records immutable `REJECTED` row (`category`, `reason`, `patch_id`). Increments `rejection_loops`: loops back to evidence $\rightarrow$ sandbox if `< 3` and within `$20 / 500k / 2h`; halts for human takeover on 3rd rejection. |
-| `POST /api/v1/incidents/{id}/cancel` | `Approver` / `Admin` | `mode: SOFT` (safe checkpoint stop + canary rollback) or `HARD` (immediate kill switch + token revocation). Updates state synchronously (`202 Accepted`) and signals Temporal. |
-| `GET /healthz` | Orchestrator (No Auth) | **Liveness only:** returns `200 OK {"status": "alive"}` with zero DB/Temporal checks so transient DB blips never trigger false container restarts. |
-| `GET /readyz` | LB / Deploy (No Auth) | **Readiness (`1s` timeout):** checks PostgreSQL (`SELECT 1` + `alembic_version`) and Temporal connectivity; returns `200 OK` or `503 Service Unavailable`. |
-| `GET /metrics` | Prometheus (Internal) | Exports OTel metrics in Prometheus text format across `api`, `worker`, `executor` (never reads `/incidents/{id}/evidence`). |
+| **1. Entity Relationship Diagram** | [§ 7.1](#71-entity-relationship-diagram) | All 24 tables organized into 5 readable clusters (`ON DELETE RESTRICT`). |
+| **2. PostgreSQL Schema** | [§ 7.2](#72-postgresql-schema-guarantees) & [Appendix A](#appendix-a-full-postgresql-15-ddl) | Partial unique dedup index, `state_version` OCC, append-only triggers. |
+| **3. Pydantic Contracts** | [§ 7.3](#73-pydantic-contracts) & [Appendix B](#appendix-b-full-pydantic-v2-contracts) | Strict v2 schemas for intake, discriminated evidence payloads, gates & errors. |
+| **4. API Specification** | [§ 7.4](#74-http-api-specification) | Thin REST `/api/v1/` routes, 3-role RBAC, 3-loop reject, `/healthz` vs `/readyz`. |
+| **5. Event Schemas** | [§ 7.5](#75-event-schemas-cloudevents-v10) | CloudEvents v1.0 JSON envelope + thin payload + zero `destination` coupling. |
+| **6. Event Sequencing Rules** | [§ 7.6](#76-event-sequencing-rules) | Per-incident `sequence_number` (`1, 2, 3...`) + consumer gap backfill. |
+| **7. Outbox Design** | [§ 7.7](#77-transactional-outbox-design) | Same-TX `outbox_events` + `SKIP LOCKED` dispatcher + crash recovery. |
+| **8. Idempotency Rules** | [§ 7.8](#78-end-to-end-idempotency-rules) | Client `Idempotency-Key`, `409` hash guard, `inc-{id}` workflow, inbox table. |
+| **9. SSE Timeline Design** | [§ 7.9](#79-sse-timeline-design) | One-way HTTP `text/event-stream` with `Last-Event-ID` reconnect catch-up. |
 
-### 3.2 Authentication, RBAC, Error Envelope & Versioning
+### Key Decisions & Overrides Made in Layer 7
 
-- **AuthN & RBAC (`Depends()`):** Human endpoints authenticate via email/password session JWTs (`POST /auth/login`); monitoring webhooks use scoped API tokens. Every route attaches fail-closed FastAPI dependencies enforcing Layer 5's three non-overlapping roles (`Viewer`, `Approver`, `Administrator`) and the active-service boundary.
-- **Consistent Errors (`401` vs `403`):** Unauthenticated/expired requests return `401 Unauthorized`; valid users lacking role permission, attempting self-approval, or hitting an out-of-scope service return `403 Forbidden` and write a refusal audit entry. All error responses share `StandardErrorResponse` (`error_code`, `message`, `request_id`, `timestamp`) with zero leaked stack traces.
-- **Versioning Without Breaking Callers:** Major breaking changes increment URL prefix `/api/v1/` $\rightarrow$ `/api/v2/` backed by the same domain ports; additive optional fields stay in `v1`. Deprecation notices travel in standard HTTP headers (`Deprecation: true`, `Sunset: <RFC 7231 date>`) rather than polluting JSON response bodies.
+| Topic | Earlier Baseline | Layer 7 Final Rule |
+| :--- | :--- | :--- |
+| **Human Rejection (`Q7.33`)** | ADR-14 closed incident as `Cancelled`. | **Override:** Loops back to evidence → sandbox up to **3 times** within `$20 / 500k / 2h` caps; halts on 3rd reject for human takeover. |
+| **AI DB Changes (`Q7.9`)** | Layer 5 bans direct AI SQL connections. | Proposed strictly as **Alembic migration diffs in Git**, human-approved, executed by CI/CD. |
+| **Artifact Retention (`Q7.17`)** | 90-day online retention. | Kept online for 90 days (`archive_after`), then **archived to cold storage** (never deleted or overwritten). |
+| **Multi-App Readiness (`Q7.2`)** | MVP runs 1 onboarded app (`403` others). | Schema uses `services` + `environment` from day one; `services.is_active` gates MVP to 1 app. |
+| **Live Updates (`Q7.52`)** | 5s UI polling in Layer 6. | Upgraded to **SSE** (`/timeline/stream`) with `Last-Event-ID` catch-up (WebSockets rejected). |
 
 ---
 
-## 4. Event Architecture & Real-Time SSE Timeline
+## 7.1 Entity Relationship Diagram
 
-*Covers Worksheet § 7.5–7.6, § 7.9 (`Q7.16`, `Q7.42–Q7.53`).*
+*Covers: Q7.1–Q7.23 · All 24 relational tables (`ON DELETE RESTRICT` across every foreign key)*
 
-### 4.1 Why `incident_timeline` Exists Separately From Temporal History
+Instead of one cramped 24-table spiderweb, the schema is divided into **5 domain clusters**. Every table in [Appendix A](#appendix-a-full-postgresql-15-ddl) appears in the map and diagrams below.
 
-Temporal's internal history stores low-level engine mechanics (`ActivityTaskScheduled`, `WorkflowTaskStarted`, `TimerFired`). Exposing it directly leaks internal function names/stack traces, ties the UI to Temporal's protobuf schemas, and lacks business semantics like RBAC approvals or cost attribution.
+### Cluster Map (24 Tables Total)
 
-Therefore, **PostgreSQL `incident_timeline` owns the clean, human-readable business timeline**, and **CloudEvents v1.0** standardizes every event emitted out of the platform:
+| Cluster | Tables | Count | Purpose |
+| :--- | :--- | :---: | :--- |
+| **1. Intake & Blobs** | `services`, `incidents`, `artifacts` | 3 | MVP service gate, 30-min deduped incidents, opaque blob pointers |
+| **2. Investigation** | `evidence_records`, `hypotheses`, `hypothesis_evidence_links`, `diagnoses`, `diagnosis_evidence_links` | 5 | Typed `JSONB` telemetry, 3+1 hypotheses, versioned root-cause diagnoses |
+| **3. Fix & Human Gate** | `proposed_actions`, `action_operations`, `patches`, `patch_evidence_links`, `approvals` | 5 | Atomic remediation steps, canonical diffs, peer `H_0` approvals (`1h` TTL) |
+| **4. Deploy & Health** | `execution_attempts`, `execution_outcomes`, `verification_records` | 3 | Lightweight CI/CD retries, 2-phase outcomes, 15–30m post-deploy checks |
+| **5A. Budgets & AI Audit** | `incident_budgets`, `org_monthly_budgets`, `budget_reservations`, `model_attempts` | 4 | 3-min LLM cost holds (`$20 / 500k / 50`), org caps, full model attempt logs |
+| **5B. Timeline & Reliability** | `incident_timeline`, `outbox_events`, `processed_events`, `idempotency_records` | 4 | Ordered UI/SSE feed, same-TX outbox, consumer inbox, `24h` API replay guard |
+
+```mermaid
+flowchart TB
+    C1["Cluster 1: Intake & Blobs<br/>services, incidents, artifacts"]
+    C2["Cluster 2: Investigation<br/>evidence_records, hypotheses, diagnoses + links"]
+    C3["Cluster 3: Fix & Human Gate<br/>proposed_actions, action_operations, patches, approvals"]
+    C4["Cluster 4: Deploy & Health<br/>execution_attempts, execution_outcomes, verification_records"]
+    C5["Cluster 5: Control Plane & Reliability<br/>budgets, model_attempts, timeline, outbox, inbox, idempotency"]
+
+    C1 --> C2 --> C3 --> C4
+    C1 --> C5
+```
+
+### Cluster 1 — Intake, Scope & Blob Storage (`Q7.1`, `Q7.2`, `Q7.17`, `Q7.20`)
+
+- `incidents` receives a `UUIDv7` `incident_id` only after passing the 30-minute active dedup check, paired with deterministic `temporal_workflow_id = "inc-{incident_id}"`.
+- `artifacts` isolates internal `LOCAL_FS` / `S3` storage paths (`storage_key`) behind an opaque `artifact_id` (`archive_after = 90 days`).
+
+```mermaid
+erDiagram
+    SERVICES ||--o{ INCIDENTS : "owns and gates"
+    INCIDENTS ||--o{ ARTIFACTS : "offloads large blobs"
+
+    SERVICES {
+        uuid service_id PK
+        uuid org_id UK "Composite UK with slug"
+        text slug UK
+        text display_name
+        boolean is_active "MVP 1-app allow-list gate"
+    }
+    INCIDENTS {
+        uuid incident_id PK "UUIDv7 minted after dedup"
+        uuid org_id UK "Active dedup key"
+        uuid service_id FK "RESTRICT to services"
+        enum environment "production, staging, canary"
+        enum state "ADR-14 lifecycle state"
+        int state_version "OCC lock version"
+        text error_signature UK "Active dedup key"
+        smallint rejection_loops "0..3 human reject loops"
+        text temporal_workflow_id UK "Deterministic inc-id"
+    }
+    ARTIFACTS {
+        uuid artifact_id PK "Public opaque ID"
+        uuid incident_id FK "RESTRICT to incidents"
+        enum artifact_type "LOG, TRACE, PATCH, REPORT, PROMPT"
+        text storage_key UK "Private path, never exposed"
+        char64 sha256 "Integrity checksum"
+        timestamptz archive_after "90d to cold archive"
+    }
+```
+
+### Cluster 2 — Evidence, Hypotheses & Diagnoses (`Q7.3–Q7.6`, `Q7.19`, `Q7.22`, `Q7.26`)
+
+- `evidence_records` stores shared relational index columns alongside a Pydantic-validated `JSONB payload` (`LOG | METRIC | TRACE | CONFIG_DIFF`).
+- Up to 3 `CANDIDATE` hypotheses plus 1 `OTHER_UNKNOWN` evaluate evidence (`FOR` / `AGAINST`), promoting into versioned `diagnoses` (`revision 1..N`, max 1 active).
+
+```mermaid
+erDiagram
+    INCIDENTS ||--|{ EVIDENCE_RECORDS : "collects telemetry"
+    ARTIFACTS ||--o{ EVIDENCE_RECORDS : "backs raw dumps"
+    INCIDENTS ||--|{ HYPOTHESES : "evaluates 3 plus unknown"
+    HYPOTHESES ||--o{ HYPOTHESIS_EVIDENCE_LINKS : "links stance"
+    EVIDENCE_RECORDS ||--o{ HYPOTHESIS_EVIDENCE_LINKS : "supports or refutes"
+    INCIDENTS ||--o{ DIAGNOSES : "revises 1..N"
+    HYPOTHESES ||--o{ DIAGNOSES : "promotes winner"
+    DIAGNOSES ||--|{ DIAGNOSIS_EVIDENCE_LINKS : "cites 1 or more"
+    EVIDENCE_RECORDS ||--o{ DIAGNOSIS_EVIDENCE_LINKS : "grounds conclusion"
+
+    EVIDENCE_RECORDS {
+        uuid evidence_id PK
+        uuid incident_id FK
+        enum evidence_type "LOG, METRIC, TRACE, CONFIG_DIFF"
+        enum reliability_tier "AUTHORITATIVE, DERIVED, CLIENT"
+        timestamptz observed_at
+        jsonb payload "Pydantic-validated with GIN"
+        uuid artifact_id FK "Optional raw offload"
+    }
+    HYPOTHESES {
+        uuid hypothesis_id PK
+        uuid incident_id FK
+        enum category "CANDIDATE or OTHER_UNKNOWN"
+        smallint rank_order UK "1..4 per incident"
+        enum status "ACTIVE, FALSIFIED, SELECTED"
+    }
+    HYPOTHESIS_EVIDENCE_LINKS {
+        uuid hypothesis_id PK "FK to hypotheses"
+        uuid evidence_id PK "FK to evidence_records"
+        enum stance "FOR or AGAINST"
+        numeric effective_weight
+    }
+    DIAGNOSES {
+        uuid diagnosis_id PK
+        uuid incident_id FK
+        uuid selected_hypothesis_id FK
+        int revision UK "1..N per incident"
+        boolean is_active "Max 1 active per incident"
+        enum confirmation_status "CONFIRMED, LIKELY, INCONCLUSIVE"
+        jsonb rule_checks "ADR-11 deploy and symbol checks"
+    }
+    DIAGNOSIS_EVIDENCE_LINKS {
+        uuid diagnosis_id PK "FK to diagnoses"
+        uuid evidence_id PK "FK to evidence_records"
+    }
+```
+
+### Cluster 3 — Remediation, Patches & Immutable Approvals (`Q7.7–Q7.10`, `Q7.21–Q7.23`)
+
+- **Diagnosis ≠ Action:** `proposed_actions` decomposes fixes into ordered atomic `action_operations` (`CONFIG_DIFF | CODE_PATCH | ALEMBIC_MIGRATION_DIFF | CANARY_DEPLOY | ROLLBACK`).
+- `approvals` is **append-only**: enforces `approver_user_id <> triggering_deploy_author_id`, binds `H_0` (`ADR-12`) with a `1h` TTL, and links revocations via `supersedes_approval_id`.
+
+```mermaid
+erDiagram
+    INCIDENTS ||--o{ PROPOSED_ACTIONS : "plans fixes"
+    DIAGNOSES ||--o{ PROPOSED_ACTIONS : "justifies 0..N"
+    PROPOSED_ACTIONS ||--|{ ACTION_OPERATIONS : "decomposes steps"
+    PROPOSED_ACTIONS ||--o{ PATCHES : "packages diff"
+    DIAGNOSES ||--o{ PATCHES : "traces cause"
+    PATCHES ||--o{ PATCH_EVIDENCE_LINKS : "cites telemetry"
+    EVIDENCE_RECORDS ||--o{ PATCH_EVIDENCE_LINKS : "justifies patch"
+    PATCHES ||--o{ APPROVALS : "binds H_0 and 1h TTL"
+    DIAGNOSES ||--o{ APPROVALS : "binds diagnosis"
+    PROPOSED_ACTIONS ||--o{ APPROVALS : "authorizes action"
+    APPROVALS ||--o| APPROVALS : "supersedes prior"
+
+    PROPOSED_ACTIONS {
+        uuid action_id PK
+        uuid incident_id FK
+        uuid diagnosis_id FK "Nullable for Scope B"
+        enum status "PROPOSED to SUCCEEDED"
+    }
+    ACTION_OPERATIONS {
+        uuid operation_id PK
+        uuid action_id FK
+        smallint sequence_order UK
+        enum operation_type "CONFIG, CODE, ALEMBIC, CANARY"
+        uuid idempotency_key UK "Shared across retries"
+        enum idempotency_mode "IDEMPOTENT or NON_IDEMPOTENT"
+    }
+    PATCHES {
+        uuid patch_id PK
+        uuid incident_id FK
+        uuid diagnosis_id FK
+        uuid action_id FK
+        smallint attempt_number "1..3 sandbox loops"
+        varchar40 base_commit_sha
+        char64 patch_sha256
+        enum sandbox_status "PENDING, PASSED, FAILED, TIMEOUT"
+        uuid artifact_id FK "Large diff offload"
+    }
+    PATCH_EVIDENCE_LINKS {
+        uuid patch_id PK "FK to patches"
+        uuid evidence_id PK "FK to evidence_records"
+    }
+    APPROVALS {
+        uuid approval_id PK "Append-only trigger"
+        uuid incident_id FK
+        uuid patch_id FK
+        uuid approver_user_id "Peer engineer only"
+        enum decision "APPROVED, REJECTED, REVOKED, EXPIRED"
+        char64 approved_hash_h0 "ADR-12 fingerprint"
+        uuid supersedes_approval_id FK "Self-FK for revocations"
+        timestamptz expires_at "decided_at plus 1h TTL"
+    }
+```
+
+### Cluster 4 — Execution Retries, Outcomes & Verification (`Q7.11–Q7.13`)
+
+- Each retry adds one lightweight `execution_attempts` row referencing `action_operations.idempotency_key` (never cloning diffs or evidence).
+- `execution_outcomes` (append-only) captures both `DISPATCH_ACK` (`202`) and `TERMINAL` deploy state, plus `deployed_ref` and `rollback_ref` for `verification_records` (15–30m baseline check).
+
+```mermaid
+erDiagram
+    ACTION_OPERATIONS ||--o{ EXECUTION_ATTEMPTS : "retries with same key"
+    APPROVALS ||--o{ EXECUTION_ATTEMPTS : "authorizes H_0"
+    EXECUTION_ATTEMPTS ||--o{ EXECUTION_OUTCOMES : "records ACK and TERMINAL"
+    ARTIFACTS ||--o{ EXECUTION_OUTCOMES : "backs raw logs"
+    EXECUTION_OUTCOMES ||--o{ VERIFICATION_RECORDS : "checks 15-30m health"
+    INCIDENTS ||--o{ VERIFICATION_RECORDS : "tracks rollout"
+    PROPOSED_ACTIONS ||--o{ VERIFICATION_RECORDS : "links rollback action"
+
+    EXECUTION_ATTEMPTS {
+        uuid attempt_id PK
+        uuid operation_id FK
+        uuid approval_id FK
+        smallint attempt_number UK "1..N per operation"
+        boolean fingerprint_check_passed "Asserts H_live == H_0"
+        enum external_probe_status "NOT_NEEDED, NOT_RUN, RAN, AMBIGUOUS"
+        enum status "PENDING, DISPATCHED, SUCCEEDED, FAILED"
+    }
+    EXECUTION_OUTCOMES {
+        uuid outcome_id PK "Append-only trigger"
+        uuid attempt_id FK
+        enum outcome_phase "DISPATCH_ACK or TERMINAL"
+        enum normalized_status "ACCEPTED_ASYNC, SUCCEEDED, FAILED"
+        text deployed_ref
+        text rollback_ref
+        uuid raw_response_artifact_id FK
+    }
+    VERIFICATION_RECORDS {
+        uuid verification_id PK
+        uuid incident_id FK
+        uuid action_id FK
+        uuid outcome_id FK
+        enum rollout_stage "CANARY_10_PCT or FULL_100_PCT"
+        enum verdict "PASSED, DEGRADED, INCONCLUSIVE"
+        boolean rollback_triggered
+        uuid rollback_action_id FK "Nullable undo link"
+    }
+```
+
+### Cluster 5A — Budgets & LLM Audit (`Q7.14–Q7.15`)
+
+- `budget_reservations` places a 3-minute pre-authorization hold *before* every LLM call (`$20 / 500k tokens / 50 calls` per incident + monthly org cap).
+- `model_attempts` (append-only) records every primary and fallback attempt (`1..5`), token/USD totals, validation errors, and sanitized prompt/response artifacts.
+
+```mermaid
+erDiagram
+    INCIDENTS ||--|| INCIDENT_BUDGETS : "caps USD 20 / 500k / 50"
+    INCIDENTS ||--o{ BUDGET_RESERVATIONS : "3m pre-auth hold"
+    ORG_MONTHLY_BUDGETS ||--o{ BUDGET_RESERVATIONS : "enforces monthly cap"
+    INCIDENTS ||--o{ MODEL_ATTEMPTS : "audits LLM calls"
+    ARTIFACTS ||--o{ MODEL_ATTEMPTS : "backs prompts and outputs"
+
+    INCIDENT_BUDGETS {
+        uuid incident_id PK "FK to incidents"
+        numeric hard_cap_usd "Default 20.0000"
+        int hard_cap_tokens "Default 500000"
+        int hard_cap_calls "Default 50"
+        numeric spent_usd
+        numeric reserved_usd
+    }
+    ORG_MONTHLY_BUDGETS {
+        uuid org_id PK "Composite PK with period"
+        char7 budget_period PK "YYYY-MM billing month"
+        numeric hard_cap_usd
+        numeric spent_usd
+        numeric reserved_usd
+    }
+    BUDGET_RESERVATIONS {
+        uuid reservation_id PK
+        uuid incident_id FK
+        uuid org_id FK "Composite FK to monthly"
+        char7 budget_period FK
+        uuid logical_call_id UK
+        enum status "RESERVED, SETTLED, RELEASED, EXPIRED"
+        timestamptz expires_at "3m pre-auth TTL"
+    }
+    MODEL_ATTEMPTS {
+        uuid attempt_id PK "Append-only trigger"
+        uuid incident_id FK
+        uuid logical_call_id UK "With attempt_number"
+        smallint attempt_number "1..5 retries or fallbacks"
+        text provider "anthropic or openai"
+        enum outcome_status "SUCCEEDED, SCHEMA_INVALID, TIMEOUT"
+        uuid prompt_artifact_id FK
+    }
+```
+
+### Cluster 5B — Timeline, Outbox & Idempotency Guards (`Q7.16`, `Q7.49`, `Q7.57`, `Q7.60`)
+
+- `incident_timeline` (append-only `seq 1..N`) drives the UI and SSE stream; `outbox_events` guarantees Temporal starts in the same DB transaction.
+- `processed_events` (consumer inbox) and `idempotency_records` (`24h` HTTP mutation cache) act as cross-cutting duplicate guards.
+
+```mermaid
+erDiagram
+    INCIDENTS ||--o{ INCIDENT_TIMELINE : "logs seq 1..N"
+    INCIDENTS ||--o{ OUTBOX_EVENTS : "dispatches same-TX"
+
+    INCIDENT_TIMELINE {
+        uuid event_id PK "Append-only trigger"
+        uuid incident_id FK
+        int sequence_number UK "1..N per incident"
+        text event_type
+        uuid_array artifact_ids
+    }
+    OUTBOX_EVENTS {
+        uuid outbox_id PK
+        uuid incident_id FK
+        uuid event_id UK
+        text destination_kind "TEMPORAL_START or FANOUT_EVENT"
+        enum status "PENDING, DELIVERED, DEAD_LETTER"
+    }
+    PROCESSED_EVENTS {
+        text consumer_name PK "Consumer inbox key"
+        uuid event_id PK "ON CONFLICT DO NOTHING"
+        timestamptz processed_at
+    }
+    IDEMPOTENCY_RECORDS {
+        uuid idempotency_key PK "Client Idempotency-Key"
+        text endpoint PK "Composite PK with key"
+        char64 request_hash "409 on payload mismatch"
+        smallint response_status
+        timestamptz expires_at "24h replay TTL"
+    }
+```
+
+---
+
+## 7.2 PostgreSQL Schema Guarantees
+
+*Covers: Q7.18–Q7.27 · Full runnable SQL in [Appendix A](#appendix-a-full-postgresql-15-ddl)*
+
+### 1. Columns vs. `JSONB` Rule (`Q7.26`)
+
+```mermaid
+flowchart LR
+    Attr{"Field Question"}
+    Col["Normal SQL Column<br/>incident_id, observed_at, sha256"]
+    Json["JSONB payload Column<br/>Pydantic-validated + GIN index"]
+
+    Attr -->|"Shared across rows +<br/>FK, WHERE, JOIN, or ORDER BY"| Col
+    Attr -->|"Varies by evidence_type<br/>LOG vs METRIC vs TRACE"| Json
+```
+
+### 2. Concurrency Without Blocking Workers (`Q7.24`, `Q7.25`)
+
+We **never** hold DB locks during 2-minute LLM calls or sandbox runs. Transitions use **Optimistic Concurrency Control (OCC)** via `state_version`, while short `SELECT ... FOR UPDATE` locks protect only `<10ms` counters (dedup, budget holds, Outbox `SKIP LOCKED`).
+
+```mermaid
+sequenceDiagram
+    participant W as Worker (reads v=4)
+    participant API as API Cancel (reads v=4)
+    participant PG as PostgreSQL (incidents)
+
+    API->>PG: UPDATE state='Cancelled', state_version=5 WHERE state_version=4
+    PG-->>API: 1 row updated (Success! Now v=5)
+    W->>PG: UPDATE state='DiagnosisProposed', state_version=5 WHERE state_version=4
+    PG-->>W: 0 rows updated (Stale! Aborts cleanly)
+```
+
+### 3. Engine-Enforced Safety Constraints
+
+- **Duplicate Alert Prevention (`Q7.20`):** Partial unique index on active incidents so simultaneous webhooks collide atomically in Postgres, while future closed recurrences still open cleanly:
+  ```sql
+  CREATE UNIQUE INDEX uq_incidents_active_dedup
+      ON incidents (org_id, service_id, error_signature, environment)
+      WHERE state NOT IN ('Closed', 'Cancelled', 'Inconclusive');
+  ```
+- **Tamper-Proof Audit Triggers (`Q7.21`):** `approvals`, `execution_outcomes`, `model_attempts`, and `incident_timeline` block all `UPDATE` and `DELETE` statements via `BEFORE UPDATE OR DELETE` trigger `prevent_append_only_mutation()`.
+- **Zero-Data-Loss Migrations (`Q7.27`):** Managed by **Alembic** pre-start scripts using **Expand & Contract** (`Add Nullable` → `Backfill` → `Switch Code` → `Drop Old` later) backed by PITR snapshots.
+
+---
+
+## 7.3 Pydantic Contracts
+
+*Covers: Q7.3, Q7.26, Q7.28, Q7.32–Q7.34, Q7.38, Q7.44 · Full Python code in [Appendix B](#appendix-b-full-pydantic-v2-contracts)*
+
+FastAPI and `Model Gateway` reject malformed HTTP payloads, unvalidated LLM JSON, or invalid evidence shapes at the boundary before domain logic runs:
+
+| Contract | Boundary | Key Rules & Fields |
+| :--- | :--- | :--- |
+| `IntakePayloadSchema` | `POST /incidents` | 5 mandatory fields (`service_id`, `environment`, `timestamp`, `symptom`, `source_endpoint`); normalizes `prod` → `production` and `stage` → `staging`. |
+| `EvidencePayloadUnion` | `evidence_records.payload` | Discriminated union on `kind`: `LOG`, `METRIC`, `TRACE`, or `CONFIG_DIFF` (`LogEvidencePayload`, `MetricEvidencePayload`, `TraceEvidencePayload`, `ConfigDiffEvidencePayload`). |
+| `ApproveRequest` | `POST /approve` | `patch_id`, 64-char hex `expected_patch_sha256`, `expected_state_version >= 1`, optional `notes`. |
+| `RejectRequest` | `POST /reject` | `patch_id`, `expected_state_version >= 1`, `category` (`UNSAFE_BLAST_RADIUS \| WRONG_ROOT_CAUSE \| BAD_TIMING \| OTHER`), `reason`; triggers ≤ 3 loops. |
+| `CancelRequest` | `POST /cancel` | `mode` (`"SOFT"` default or `"HARD"`), `reason`. |
+| `StandardErrorResponse` | All `4xx` / `5xx` | `error_code`, `message`, `request_id`, `timestamp`. |
+| `CloudEventEnvelope` | Timeline & Outbox | CloudEvents `specversion="1.0"`, `id`, `source`, `type`, `subject`, `time`, `sequence >= 1`, `traceparent?`, `data`. |
+
+---
+
+## 7.4 HTTP API Specification
+
+*Covers: Q7.28–Q7.41 · Implemented inside FastAPI (`api`, ADR-13)*
+
+FastAPI acts strictly as a thin receptionist: validates inputs, checks AuthN/RBAC, commits PostgreSQL transactions, and signals Temporal—never executing LLM inference or Docker sandboxes.
+
+```mermaid
+flowchart LR
+    Mon["Monitoring Webhooks<br/>Bearer Key + Idempotency-Key"]
+    UI["Engineer Dashboard<br/>JWT + RBAC"]
+    Ops["Docker / Prometheus<br/>Internal / Unauth"]
+
+    Intake["POST /api/v1/incidents<br/>200 OK <= 500ms"]
+    Reads["GET /incidents/{id}<br/>GET /timeline & /timeline/stream<br/>GET /patches/{pid} & /artifacts/{aid}/download"]
+    Gates["POST /incidents/{id}/approve<br/>POST /incidents/{id}/reject<br/>POST /incidents/{id}/cancel"]
+    Health["GET /healthz (Liveness)<br/>GET /readyz (Readiness)<br/>GET /metrics"]
+
+    Mon --> Intake
+    UI -->|"Viewer+"| Reads
+    UI -->|"Approver / Admin"| Gates
+    Ops --> Health
+```
+
+### Endpoint Reference
+
+#### Intake & Read Endpoints
+
+| Method & Path | Role | Statuses | Behavior |
+| :--- | :--- | :--- | :--- |
+| `POST /api/v1/incidents` | Webhook | `200, 401, 403, 409, 422` | Validates 5 fields; checks `Idempotency-Key` + 30m dedup; writes `incidents` + `outbox_events` in 1 TX (`<= 500ms`). Flags missing optional context as `needs_info`. |
+| `GET /api/v1/incidents/{id}` | `Viewer` | `200, 401, 403, 404` | Reads `state`, `state_version`, diagnosis/patch refs, and `incident_budgets` spend from PostgreSQL. |
+| `GET /api/v1/incidents/{id}/timeline` | `Viewer` | `200, 401, 403, 404` | Cursor pagination `?after_seq=0&limit=100` (`sequence_number ASC`); sanitized summaries + `artifact_ids[]`. |
+| `GET /api/v1/incidents/{id}/timeline/stream` | `Viewer` | `200 (SSE)` | Real-time `text/event-stream` with `Last-Event-ID` catch-up replay ([§ 7.9](#79-sse-timeline-design)). |
+| `GET /api/v1/incidents/{id}/patches/{pid}` | `Viewer` | `200, 401, 403, 404` | Returns `unified_diff`, `patch_sha256`, `blast_radius`, `security_flags`, and opaque `artifact_id`. |
+| `GET /api/v1/artifacts/{aid}/download` | `Viewer` | `200, 401, 403, 404` | Checks RBAC + `sha256`, streams with `text/plain` + `X-Content-Type-Options: nosniff`. Hides `storage_key`. |
+
+#### Human Gate & Operations Endpoints
+
+| Method & Path | Role | Statuses | Behavior |
+| :--- | :--- | :--- | :--- |
+| `POST /api/v1/incidents/{id}/approve` | `Approver` | `200, 401, 403, 409, 422` | Session user (`!= deploy_author`), checks `patch_id` + `sha256` + `state_version`, records `H_0` + `1h` TTL, signals Temporal. |
+| `POST /api/v1/incidents/{id}/reject` | `Approver` | `200, 401, 403, 409, 422` | Records immutable `REJECTED` (`category`, `reason`, `patch_id`). Loops back to evidence → sandbox if `< 3` loops & within caps; halts on 3rd reject. |
+| `POST /api/v1/incidents/{id}/cancel` | `Approver` / `Admin` | `202, 401, 403, 409` | Marks `Cancelled` in PostgreSQL synchronously and signals Temporal (`SOFT` checkpoint/rollback vs `HARD` immediate kill). |
+| `GET /healthz` | None | `200` | **Liveness:** zero DB/Temporal checks (`{"status": "alive"}`). |
+| `GET /readyz` | None | `200, 503` | **Readiness (`1s`):** verifies PostgreSQL (`SELECT 1` + Alembic) and Temporal before accepting traffic. |
+| `GET /metrics` | Internal | `200` | Prometheus text metrics from `api`, `worker`, `executor`. |
+
+### AuthN, RBAC, Errors & Versioning (`Q7.38–Q7.41`)
+
+```mermaid
+flowchart TB
+    Req["Incoming Request"] --> AuthN{"Valid JWT or<br/>Webhook Key?"}
+    AuthN -->|"No"| E401["401 Unauthorized"]
+    AuthN -->|"Yes"| AuthZ{"RBAC Role + App Scope +<br/>No Self-Approve?"}
+    AuthZ -->|"No"| E403["403 Forbidden + Audit Refusal"]
+    AuthZ -->|"Yes"| Run["Route Handler"]
+```
+
+- **3 Non-Overlapping Roles:** `Viewer` (reads), `Approver` (reads + approve/reject/cancel, never own triggering deploy), `Administrator` (audit + budget override + global kill switch).
+- **Versioning (`Q7.40`):** Breaking changes bump `/api/v1/` → `/api/v2/` sharing domain ports; deprecated endpoints send `Deprecation: true` + `Sunset: <date>` HTTP headers (never altering JSON bodies).
+
+---
+
+## 7.5 Event Schemas (CloudEvents v1.0)
+
+*Covers: Q7.16, Q7.44–Q7.46*
+
+Every event uses **CloudEvents v1.0** JSON with a `sequence` extension—keeping payloads thin (IDs + summaries, zero raw secrets) and **omitting `destination`** so producers stay decoupled from Slack, SSE, or metrics consumers.
+
+```mermaid
+flowchart LR
+    Prod["Producer (api / worker / executor)<br/>id, source, type, subject, sequence, time"]
+    Bus["Outbox / Event Stream<br/>(no destination field)"]
+    UI["Dashboard SSE"]
+    Slack["Slack Notifier"]
+    Met["OTel Metrics"]
+
+    Prod --> Bus
+    Bus --> UI
+    Bus --> Slack
+    Bus --> Met
+```
 
 ```json
 {
@@ -570,101 +523,768 @@ Therefore, **PostgreSQL `incident_timeline` owns the clean, human-readable busin
   "time": "2026-11-28T15:05:12.340Z",
   "datacontenttype": "application/json",
   "sequence": 6,
-  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-  "data": { "from_state": "SandboxTesting", "to_state": "AwaitingDeployApproval" }
+  "data": {
+    "from_state": "SandboxTesting",
+    "to_state": "AwaitingDeployApproval",
+    "reason": "All 4 sandbox checks passed",
+    "refs": { "patch_id": "019372a3-..." }
+  }
 }
 ```
 
-- **No `destination` field:** Producers (`api`, `worker`, `executor`) declare only *who emitted it* (`source`) and *what happened* (`type`). Consumers subscribe independently without coupling producers to Slack or the UI.
-- **Per-incident sequencing beats timestamps and global locks:** Generating a fresh `UUIDv7` `event_id` distinguishes identical payloads emitted in the same millisecond, while a monotonic per-incident `sequence_number` (`1, 2, 3...` assigned inside PostgreSQL alongside `incidents.state_version`) eliminates container clock-skew flips and cross-incident lock contention. Global compliance exports simply sort by `(occurred_at, incident_id, sequence_number)`.
+---
 
-### 4.2 Consumer Resilience & SSE Reconnect Replay
+## 7.6 Event Sequencing Rules
+
+*Covers: Q7.47–Q7.50, Q7.53*
+
+- **Per-incident ordering (`Q7.47`, `Q7.48`):** `sequence_number` (`1, 2, 3...`) is assigned atomically inside PostgreSQL per `incident_id` (aligned with `state_version`). Different incidents never block each other; global exports sort by `(occurred_at, incident_id, sequence_number)`.
+- **Temporal history stays private (`Q7.53`):** UI and consumers read `incident_timeline`, never Temporal's internal `ActivityTaskScheduled` / `TimerFired` protobuf history.
+- **Consumer gap detection (`Q7.50`):**
 
 ```mermaid
-sequenceDiagram
-    participant UI as Dashboard Browser (at seq=6)
-    participant API as FastAPI SSE (/timeline/stream)
-    participant DB as PostgreSQL (incident_timeline)
-
-    Note over UI: Network drop! Events 7 & 8 happen while offline
-    UI->>API: Auto-reconnect with header Last-Event-ID: 6
-    API->>DB: SELECT * WHERE incident_id=:id AND seq > 6 ORDER BY seq ASC
-    DB-->>API: Rows 7, 8
-    API-->>UI: Replay id:7, id:8 -> Continue live text/event-stream
+flowchart TB
+    Ev["Event Arrives (seq = S)"] --> Cmp{"Compare S vs last_seq"}
+    Cmp -->|"S <= last_seq"| Drop["Drop (Stale or Duplicate)"]
+    Cmp -->|"S == last_seq + 1"| Apply["Apply & set last_seq = S"]
+    Cmp -->|"S > last_seq + 1 (Gap)"| Backfill["Fetch missing (last_seq+1 .. S-1)<br/>from PostgreSQL & apply in order"]
 ```
-
-- **Server-Sent Events (SSE) over WebSockets:** Because the dashboard *only reads* timeline updates in real time while sending commands (`approve`, `reject`, `cancel`) over standard REST `POST`, one-way HTTP SSE provides built-in browser auto-reconnect and native `Last-Event-ID` cursor headers with zero WebSocket state-management overhead.
-- **Consumer Inbox & Gap Recovery:** Background consumers (Slack notifier, metrics) insert `(consumer_name, event_id)` into `processed_events` (`ON CONFLICT DO NOTHING`) to guarantee idempotent handling. Consumers tracking `last_processed_seq` ignore stale events (`seq <= last_seq`) and automatically fetch missing `last_seq+1 .. seq-1` rows from PostgreSQL whenever a sequence gap appears.
 
 ---
 
-## 5. Solving the Distributed Transaction Problem
+## 7.7 Transactional Outbox Design
 
-*Covers Worksheet § 7.7–7.8 (`Q7.54–Q7.64`).*
+*Covers: Q7.43, Q7.54–Q7.59, Q7.64*
 
-### 5.1 Why Two Servers Cannot Share One Transaction
-
-`PostgreSQL` (database server) and `Temporal` (workflow server) run in separate processes over the network. A PostgreSQL `ROLLBACK` cannot un-call a gRPC `StartWorkflow` request:
-- Calling **Temporal first, then Postgres** risks **Ghost Workflows**: if Postgres fails to commit `incidents`, Temporal runs a worker that crashes with `ForeignKeyViolation` trying to store evidence against a `404` incident.
-- Calling **Postgres first, then Temporal** risks **Stranded Incidents**: if `api` crashes or Temporal is down for 20 seconds right after `COMMIT`, the alert sits in `Detected` forever.
-
-### 5.2 The Transactional Outbox & Dispatcher Recovery
+`PostgreSQL` and `Temporal` are separate servers—one SQL `ROLLBACK` cannot un-call a gRPC `StartWorkflow`. Writing `incidents` and `outbox_events` in **one PostgreSQL transaction** prevents both **Ghost Workflows** (Temporal runs on a failed DB write) and **Stranded Incidents** (DB saves while Temporal is down).
 
 ```mermaid
 sequenceDiagram
-    participant Mon as Monitoring / Client
+    participant Mon as Monitoring Webhook
     participant API as FastAPI (api)
-    participant PG as PostgreSQL (One ACID TX)
+    participant PG as PostgreSQL (1 ACID TX)
     participant Disp as Outbox Dispatcher
     participant Temp as Temporal Server
 
-    Mon->>API: POST /incidents (Idempotency-Key: K)
-    API->>PG: BEGIN:<br/>1. Check idempotency_records & dedup<br/>2. INSERT incidents<br/>3. INSERT outbox_events (PENDING)<br/>4. INSERT idempotency_records<br/>COMMIT
-    API-->>Mon: 200 OK (<= 500ms, never blocks on Temporal!)
+    Mon->>API: POST /incidents
+    API->>PG: BEGIN -> INSERT incident + INSERT outbox (PENDING) -> COMMIT
+    API-->>Mon: 200 OK (<= 500ms)
 
-    loop Every poll / LISTEN-NOTIFY wake
-        Disp->>PG: SELECT ... WHERE status='PENDING'<br/>AND next_attempt_at <= now()<br/>FOR UPDATE SKIP LOCKED LIMIT 20
-        Disp->>Temp: StartWorkflow(workflow_id="inc-{incident_id}")
-        alt Temporal OK or WorkflowExecutionAlreadyStarted
-            Disp->>PG: UPDATE outbox_events SET status='DELIVERED'
-        else Temporal Unavailable (crash / timeout)
-            Disp->>PG: retry_count++, backoff 4s -> 8s -> 16s<br/>(Alert on-call if delayed > 15s SLA)
+    loop LISTEN/NOTIFY + poll (SKIP LOCKED)
+        Disp->>PG: Claim PENDING rows (FOR UPDATE SKIP LOCKED LIMIT 20)
+        Disp->>Temp: StartWorkflow(workflow_id=inc-incident_id)
+        alt OK or WorkflowExecutionAlreadyStarted (Crash Recovery)
+            Disp->>PG: UPDATE status='DELIVERED'
+        else Temporal Down
+            Disp->>PG: Backoff 4s -> 8s -> 16s (Alert on-call if > 15s SLA)
         end
     end
 ```
 
-### 5.3 End-to-End Idempotency Rules & Kafka Graduation Threshold
-
-| Boundary | Rule | Failure Prevented |
-| :--- | :--- | :--- |
-| **Client $\rightarrow$ API (`Idempotency-Key`)** | Client sends `UUIDv4/v7` in `Idempotency-Key`; stored atomically in `idempotency_records` with composite PK `(idempotency_key, endpoint)` and `24h` TTL. | Repeated webhook retries after dropped responses return the exact cached JSON without re-creating work. |
-| **Payload Mismatch Guardrail** | API hashes canonical body (`request_hash` SHA-256). Reusing an existing `Idempotency-Key` with a different payload immediately returns **`409 Conflict`** (`IDEMPOTENCY_KEY_REUSED`), logs an audit refusal, and never executes. | Prevents accidental double-action or key collision bugs from mutating the wrong resource. |
-| **Dispatcher $\rightarrow$ Temporal (`workflow_id`)** | Temporal `workflow_id` is deterministically `"inc-{incident_id}"`, never a random retry UUID. | If Dispatcher crashes *after* `StartWorkflow` succeeds but *before* marking `DELIVERED`, restarting simply receives `WorkflowExecutionAlreadyStarted` and safely marks `DELIVERED`. |
-| **Outbox vs. Kafka Threshold** | Stay on PostgreSQL Outbox while `< 1,000 events/min` AND `< 5` independent consumer groups; graduate to **Kafka** only when either ceiling is reached. | Avoids operating ZooKeeper/KRaft/Kafka brokers for low-volume MVP alert rates while keeping CloudEvents JSON ready to switch cleanly. |
+- **Kafka graduation rule (`Q7.64`):** Stay on PostgreSQL Outbox while `< 1,000 events/min` AND `< 5` consumer groups; introduce Kafka only when either threshold is crossed.
 
 ---
 
-## 6. Verification & Worksheet Traceability Appendix
+## 7.8 End-to-End Idempotency Rules
 
-### 6.1 Provisional Assumptions & Validation Owners
+*Covers: Q7.49, Q7.60–Q7.63*
 
-| Assumption / Threshold | Provisional Value | Owner | Validation Condition |
-| :--- | :--- | :--- | :--- |
-| **Outbox $\rightarrow$ Kafka Ceiling** | `< 1,000 events/min` & `< 5` consumer groups | Platform Lead | Benchmark PostgreSQL Outbox CPU/IOPS lag at 500 and 1,000 events/min in load test. |
-| **Idempotency & Budget TTLs** | `24h` HTTP idempotency TTL; `3m` LLM reservation TTL | Backend Lead | Verify `24h` covers max upstream webhook retry schedules and `3m` exceeds `120s` model timeout. |
-| **Dispatcher Retry Backoff** | 15s alert threshold; 3 retries (`4s -> 8s -> 16s`) | Backend Lead | Chaos-test killing Temporal container for 25s during intake and measure recovery SLA (`<= 15s` alert). |
-| **Archive Transition Job** | `90 days` online $\rightarrow$ cold archive (`archive_after`) | Infra / Security Lead | Verify S3 lifecycle / archival restore procedure in Sprint 4 audit drill. |
+```mermaid
+flowchart TB
+    C["1. Client to API<br/>Idempotency-Key + SHA-256 Body Check (409)"]
+    D["2. Intake Dedup<br/>30m Active Partial Unique Index"]
+    T["3. Outbox to Temporal<br/>Deterministic workflow_id = inc-{id}"]
+    Con["4. Consumers & CI/CD<br/>processed_events Inbox + PROBE_EXTERNAL Before Retry"]
 
-### 6.2 Deliverable & Question Coverage Matrix
+    C --> D --> T --> Con
+```
 
-| Worksheet Deliverable | Artifact Section & File | Questions Covered |
+| Boundary | Rule | What It Prevents |
 | :--- | :--- | :--- |
-| **7.1 Entity relationship diagram** | § 1 (Master ERD & Clusters) | Q7.1–Q7.17, Q7.18–Q7.23 |
-| **7.2 PostgreSQL schema** | § 1, § 2, [db/schema.sql](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/db/schema.sql), [db/models.py](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/db/models.py) | Q7.1–Q7.27 |
-| **7.3 Pydantic contracts** | § 1.2, § 3, [db/schemas.py](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/db/schemas.py) | Q7.3, Q7.26, Q7.28, Q7.32–Q7.34, Q7.38 |
-| **7.4 API specification** | § 3 | Q7.28–Q7.41 |
-| **7.5 Event schemas** | § 4.1, [db/schemas.py](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/db/schemas.py) | Q7.16, Q7.44–Q7.46 |
-| **7.6 Event sequencing rules** | § 4.1–4.2 | Q7.47–Q7.50, Q7.53 |
-| **7.7 Outbox design** | § 5.1–5.3 | Q7.43, Q7.54–Q7.59, Q7.64 |
-| **7.8 Idempotency rules** | § 4.2, § 5.3 | Q7.49, Q7.60–Q7.63 |
-| **7.9 SSE timeline design** | § 4.2 | Q7.30, Q7.42, Q7.51–Q7.52 |
+| **Client → API (`Q7.60–Q7.62`)** | Client sends `Idempotency-Key` (`UUID`); `api` saves `(key, endpoint, request_hash)` for `24h` in the same TX. Mismatched payload on same key → **`409 Conflict`**. | Duplicate mutations on network retry & accidental key-collision overwrites. |
+| **Intake Dedup (`Q7.20`)** | `uq_incidents_active_dedup` partial unique index over 30-min active window. | Alert storms spawning duplicate investigations. |
+| **Outbox → Temporal (`Q7.63`)** | Deterministic `workflow_id = "inc-{incident_id}"`. | Duplicate workflows when Dispatcher crashes after `StartWorkflow`. |
+| **Consumers (`Q7.49`)** | `processed_events(consumer_name, event_id)` PK with `ON CONFLICT DO NOTHING`. | Duplicate Slack alerts or metric increments. |
+| **CI/CD Retries (`Q7.11`)** | Shared `action_operations.idempotency_key` + `PROBE_EXTERNAL` before retrying (`NON_IDEMPOTENT` escalates to human). | Double canary deployments on in-flight timeouts. |
+
+---
+
+## 7.9 SSE Timeline Design
+
+*Covers: Q7.30, Q7.42, Q7.51–Q7.52*
+
+Because the dashboard only **listens** for updates (and sends mutations over normal `POST`), **Server-Sent Events (`text/event-stream`)** over HTTP `GET /api/v1/incidents/{id}/timeline/stream` gives native browser auto-reconnect and `Last-Event-ID` cursor recovery with zero WebSocket complexity.
+
+```mermaid
+sequenceDiagram
+    participant UI as Browser (at seq=6)
+    participant API as FastAPI SSE (/timeline/stream)
+    participant DB as PostgreSQL (incident_timeline)
+
+    Note over UI: Disconnects! Events 7 & 8 happen offline
+    UI->>API: Auto-reconnect (Last-Event-ID: 6)
+    API->>DB: SELECT * WHERE incident_id=:id AND seq > 6 ORDER BY seq ASC
+    DB-->>API: Rows 7, 8
+    API-->>UI: Replay id 7 & 8, then live stream + 15s keepalive
+```
+
+```text
+# Wire Format Example (text/event-stream)
+id: 7
+event: ai_sre.incident.state_changed.v1
+data: {"specversion":"1.0","sequence":7,"data":{"from_state":"AwaitingDeployApproval","to_state":"Deployed"}}
+
+: keepalive
+```
+
+---
+
+## 7.10 Provisional Assumptions & Traceability (`Q7.1–Q7.64`)
+
+| ID | Assumption / Threshold | Owner | Validation Test |
+| :--- | :--- | :--- | :--- |
+| **A-7.1** | PostgreSQL Outbox handles `< 1,000 events/min` & `< 5` consumers. | Platform Lead | Benchmark Outbox poll lag at `500` & `1,000 events/min`. |
+| **A-7.2** | `24h` API idempotency TTL & `3m` budget reservation TTL exceed retry windows. | Backend Lead | Kill worker during LLM call; assert hold expires & releases. |
+| **A-7.3** | Dispatcher alerts within `15s` SLA (`4s -> 8s -> 16s` backoff). | Backend Lead | Stop Temporal for `25s`; assert `200 OK <= 500ms`, `15s` alert, zero lost runs. |
+| **A-7.4** | `90 days` online → cold archive meets compliance & cost targets. | Security Lead | Run S3 archive + `sha256` restore drill. |
+
+---
+
+## Appendix A: Full PostgreSQL 15 DDL
+
+<details>
+<summary>Click to expand complete SQL schema (24 tables, enums, partial unique indexes, and append-only triggers)</summary>
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- 1. Canonical Enums
+CREATE TYPE environment_enum AS ENUM ('production', 'staging', 'canary');
+CREATE TYPE incident_state_enum AS ENUM (
+    'Detected', 'Notified', 'Investigating', 'DiagnosisProposed',
+    'SandboxTesting', 'AwaitingDeployApproval', 'Deployed', 'Verifying', 'Closed',
+    'Inconclusive', 'Cancelled', 'Recurred'
+);
+CREATE TYPE artifact_type_enum AS ENUM (
+    'RAW_LOG', 'TRACE_TREE', 'PATCH_DIFF', 'SANDBOX_REPORT',
+    'LLM_PROMPT', 'LLM_RESPONSE', 'CI_CD_LOG', 'HANDOVER_DOSSIER'
+);
+CREATE TYPE storage_backend_enum AS ENUM ('LOCAL_FS', 'S3');
+CREATE TYPE evidence_type_enum AS ENUM ('LOG', 'METRIC', 'TRACE', 'CONFIG_DIFF');
+CREATE TYPE collection_round_enum AS ENUM ('ROUND_1', 'ROUND_2', 'VERIFICATION');
+CREATE TYPE collection_status_enum AS ENUM ('COLLECTED', 'NOT_CHECKED', 'TIMEOUT');
+CREATE TYPE reliability_tier_enum AS ENUM ('AUTHORITATIVE', 'DERIVED', 'CLIENT_REPORTED');
+CREATE TYPE hypothesis_category_enum AS ENUM ('CANDIDATE', 'OTHER_UNKNOWN');
+CREATE TYPE confidence_rank_enum AS ENUM ('HIGH', 'MEDIUM', 'LOW');
+CREATE TYPE hypothesis_status_enum AS ENUM ('ACTIVE', 'PRUNED_BY_RULE', 'FALSIFIED', 'SELECTED', 'REJECTED');
+CREATE TYPE evidence_stance_enum AS ENUM ('FOR', 'AGAINST');
+CREATE TYPE confirmation_status_enum AS ENUM ('CONFIRMED_ROOT_CAUSE', 'LIKELY_ROOT_CAUSE', 'INCONCLUSIVE');
+CREATE TYPE action_status_enum AS ENUM (
+    'PROPOSED', 'SANDBOX_PASSED', 'AWAITING_APPROVAL', 'APPROVED',
+    'REJECTED', 'EXECUTING', 'SUCCEEDED', 'FAILED', 'ROLLED_BACK'
+);
+CREATE TYPE operation_type_enum AS ENUM (
+    'CONFIG_DIFF', 'CODE_PATCH', 'ALEMBIC_MIGRATION_DIFF', 'CANARY_DEPLOY', 'ROLLBACK'
+);
+CREATE TYPE idempotency_mode_enum AS ENUM ('IDEMPOTENT', 'NON_IDEMPOTENT');
+CREATE TYPE operation_status_enum AS ENUM (
+    'PENDING', 'DISPATCHED', 'SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'ORPHANED_AMBIGUOUS'
+);
+CREATE TYPE sandbox_status_enum AS ENUM ('PENDING', 'PASSED', 'FAILED', 'TIMEOUT');
+CREATE TYPE approval_decision_enum AS ENUM (
+    'PENDING', 'APPROVED', 'REJECTED', 'REVOKED', 'EXPIRED', 'INVALIDATED'
+);
+CREATE TYPE external_probe_enum AS ENUM (
+    'NOT_NEEDED', 'CONFIRMED_NOT_RUN', 'CONFIRMED_ALREADY_RAN', 'AMBIGUOUS'
+);
+CREATE TYPE attempt_status_enum AS ENUM (
+    'PENDING', 'DISPATCHED', 'SUCCEEDED', 'FAILED_RETRYABLE', 'FAILED_TERMINAL', 'ORPHANED_AMBIGUOUS'
+);
+CREATE TYPE outcome_phase_enum AS ENUM ('DISPATCH_ACK', 'TERMINAL');
+CREATE TYPE outcome_status_enum AS ENUM (
+    'ACCEPTED_ASYNC', 'SUCCEEDED', 'FAILED', 'TIMED_OUT', 'ROLLED_BACK'
+);
+CREATE TYPE rollout_stage_enum AS ENUM ('CANARY_10_PCT', 'FULL_100_PCT');
+CREATE TYPE verification_verdict_enum AS ENUM ('PASSED', 'DEGRADED', 'INCONCLUSIVE_TELEMETRY');
+CREATE TYPE model_outcome_enum AS ENUM (
+    'SUCCEEDED', 'SCHEMA_INVALID', 'PROVIDER_ERROR', 'TIMEOUT', 'SECRET_BLOCKED'
+);
+CREATE TYPE reservation_status_enum AS ENUM ('RESERVED', 'SETTLED', 'RELEASED', 'EXPIRED');
+CREATE TYPE outbox_status_enum AS ENUM ('PENDING', 'DELIVERED', 'DEAD_LETTER');
+
+-- 2. Intake, Services & Artifacts
+CREATE TABLE services (
+    service_id      UUID PRIMARY KEY,
+    org_id          UUID NOT NULL,
+    slug            TEXT NOT NULL,
+    display_name    TEXT NOT NULL,
+    repo_url        TEXT NOT NULL,
+    default_branch  TEXT NOT NULL DEFAULT 'main',
+    is_active       BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (org_id, slug)
+);
+
+CREATE TABLE incidents (
+    incident_id                 UUID PRIMARY KEY,
+    org_id                      UUID NOT NULL,
+    service_id                  UUID NOT NULL REFERENCES services(service_id) ON DELETE RESTRICT,
+    environment                 environment_enum NOT NULL,
+    state                       incident_state_enum NOT NULL DEFAULT 'Detected',
+    state_version               INTEGER NOT NULL DEFAULT 1 CHECK (state_version >= 1),
+    needs_info                  BOOLEAN NOT NULL DEFAULT FALSE,
+    external_alert_ref          TEXT,
+    error_signature             TEXT NOT NULL,
+    symptom_summary             TEXT NOT NULL,
+    source_endpoint             TEXT NOT NULL,
+    base_commit_sha             VARCHAR(40),
+    triggering_deploy_author_id UUID,
+    occurrence_count            INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_count >= 1),
+    rejection_loops             SMALLINT NOT NULL DEFAULT 0 CHECK (rejection_loops BETWEEN 0 AND 3),
+    temporal_workflow_id        TEXT NOT NULL UNIQUE,
+    detected_at                 TIMESTAMPTZ NOT NULL,
+    created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    closed_at                   TIMESTAMPTZ
+);
+
+CREATE UNIQUE INDEX uq_incidents_active_dedup
+    ON incidents (org_id, service_id, error_signature, environment)
+    WHERE state NOT IN ('Closed', 'Cancelled', 'Inconclusive');
+
+CREATE UNIQUE INDEX uq_incidents_external_alert
+    ON incidents (org_id, external_alert_ref)
+    WHERE external_alert_ref IS NOT NULL;
+
+CREATE TABLE artifacts (
+    artifact_id         UUID PRIMARY KEY,
+    incident_id         UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    artifact_type       artifact_type_enum NOT NULL,
+    storage_backend     storage_backend_enum NOT NULL,
+    storage_key         TEXT NOT NULL UNIQUE,
+    content_type        TEXT NOT NULL DEFAULT 'text/plain; charset=utf-8',
+    size_bytes          BIGINT NOT NULL CHECK (size_bytes >= 0),
+    sha256              CHAR(64) NOT NULL,
+    is_sanitized        BOOLEAN NOT NULL DEFAULT TRUE,
+    pin_for_postmortem  BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    archive_after       TIMESTAMPTZ NOT NULL DEFAULT (now() + INTERVAL '90 days'),
+    archived_at         TIMESTAMPTZ
+);
+
+-- 3. Investigation: Evidence, Hypotheses & Diagnoses
+CREATE TABLE evidence_records (
+    evidence_id         UUID PRIMARY KEY,
+    incident_id         UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    evidence_type       evidence_type_enum NOT NULL,
+    source_system       TEXT NOT NULL,
+    source_locator      TEXT NOT NULL,
+    query_window_start  TIMESTAMPTZ NOT NULL,
+    query_window_end    TIMESTAMPTZ NOT NULL,
+    observed_at         TIMESTAMPTZ NOT NULL,
+    collected_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    collection_round    collection_round_enum NOT NULL,
+    collection_status   collection_status_enum NOT NULL DEFAULT 'COLLECTED',
+    reliability_tier    reliability_tier_enum NOT NULL,
+    summary             TEXT NOT NULL,
+    payload             JSONB NOT NULL,
+    artifact_id         UUID REFERENCES artifacts(artifact_id) ON DELETE RESTRICT,
+    content_sha256      CHAR(64) NOT NULL,
+    is_sanitized        BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE INDEX idx_evidence_incident_observed ON evidence_records (incident_id, observed_at ASC);
+CREATE INDEX idx_evidence_payload_gin ON evidence_records USING GIN (payload);
+
+CREATE TABLE hypotheses (
+    hypothesis_id               UUID PRIMARY KEY,
+    incident_id                 UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    category                    hypothesis_category_enum NOT NULL,
+    rank_order                  SMALLINT NOT NULL CHECK (rank_order BETWEEN 1 AND 4),
+    candidate_cause             TEXT NOT NULL,
+    confidence_rank             confidence_rank_enum NOT NULL,
+    status                      hypothesis_status_enum NOT NULL DEFAULT 'ACTIVE',
+    next_differentiating_check  TEXT,
+    created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (incident_id, rank_order)
+);
+
+CREATE TABLE hypothesis_evidence_links (
+    hypothesis_id       UUID NOT NULL REFERENCES hypotheses(hypothesis_id) ON DELETE RESTRICT,
+    evidence_id         UUID NOT NULL REFERENCES evidence_records(evidence_id) ON DELETE RESTRICT,
+    stance              evidence_stance_enum NOT NULL,
+    effective_weight    NUMERIC(5, 3) NOT NULL DEFAULT 1.000,
+    rationale           TEXT NOT NULL,
+    PRIMARY KEY (hypothesis_id, evidence_id)
+);
+
+CREATE TABLE diagnoses (
+    diagnosis_id            UUID PRIMARY KEY,
+    incident_id             UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    selected_hypothesis_id  UUID NOT NULL REFERENCES hypotheses(hypothesis_id) ON DELETE RESTRICT,
+    revision                INTEGER NOT NULL CHECK (revision >= 1),
+    is_active               BOOLEAN NOT NULL DEFAULT TRUE,
+    confirmation_status     confirmation_status_enum NOT NULL,
+    confidence_rank         confidence_rank_enum NOT NULL,
+    root_cause_summary      TEXT NOT NULL,
+    rule_checks             JSONB NOT NULL,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (incident_id, revision)
+);
+
+CREATE UNIQUE INDEX uq_diagnoses_one_active
+    ON diagnoses (incident_id)
+    WHERE is_active = TRUE;
+
+CREATE TABLE diagnosis_evidence_links (
+    diagnosis_id    UUID NOT NULL REFERENCES diagnoses(diagnosis_id) ON DELETE RESTRICT,
+    evidence_id     UUID NOT NULL REFERENCES evidence_records(evidence_id) ON DELETE RESTRICT,
+    PRIMARY KEY (diagnosis_id, evidence_id)
+);
+
+-- 4. Remediation, Patches & Immutable Approvals
+CREATE TABLE proposed_actions (
+    action_id       UUID PRIMARY KEY,
+    incident_id     UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    diagnosis_id    UUID REFERENCES diagnoses(diagnosis_id) ON DELETE RESTRICT,
+    title           TEXT NOT NULL,
+    summary         TEXT NOT NULL,
+    status          action_status_enum NOT NULL DEFAULT 'PROPOSED',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE action_operations (
+    operation_id        UUID PRIMARY KEY,
+    action_id           UUID NOT NULL REFERENCES proposed_actions(action_id) ON DELETE RESTRICT,
+    sequence_order      SMALLINT NOT NULL CHECK (sequence_order >= 1),
+    operation_type      operation_type_enum NOT NULL,
+    target_resource     TEXT NOT NULL,
+    change_payload      JSONB NOT NULL,
+    rollback_spec       JSONB NOT NULL,
+    idempotency_key     UUID NOT NULL UNIQUE,
+    idempotency_mode    idempotency_mode_enum NOT NULL,
+    status              operation_status_enum NOT NULL DEFAULT 'PENDING',
+    UNIQUE (action_id, sequence_order)
+);
+
+CREATE TABLE patches (
+    patch_id            UUID PRIMARY KEY,
+    incident_id         UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    diagnosis_id        UUID NOT NULL REFERENCES diagnoses(diagnosis_id) ON DELETE RESTRICT,
+    action_id           UUID NOT NULL REFERENCES proposed_actions(action_id) ON DELETE RESTRICT,
+    attempt_number      SMALLINT NOT NULL CHECK (attempt_number BETWEEN 1 AND 3),
+    base_commit_sha     VARCHAR(40) NOT NULL,
+    target_path         TEXT NOT NULL,
+    env_hash            CHAR(64) NOT NULL,
+    sandbox_branch      TEXT NOT NULL,
+    unified_diff        TEXT,
+    artifact_id         UUID REFERENCES artifacts(artifact_id) ON DELETE RESTRICT,
+    patch_sha256        CHAR(64) NOT NULL,
+    blast_radius        JSONB NOT NULL,
+    sandbox_status      sandbox_status_enum NOT NULL DEFAULT 'PENDING',
+    sandbox_report_id   UUID REFERENCES artifacts(artifact_id) ON DELETE RESTRICT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE patch_evidence_links (
+    patch_id    UUID NOT NULL REFERENCES patches(patch_id) ON DELETE RESTRICT,
+    evidence_id UUID NOT NULL REFERENCES evidence_records(evidence_id) ON DELETE RESTRICT,
+    PRIMARY KEY (patch_id, evidence_id)
+);
+
+CREATE TABLE approvals (
+    approval_id                 UUID PRIMARY KEY,
+    incident_id                 UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    action_id                   UUID NOT NULL REFERENCES proposed_actions(action_id) ON DELETE RESTRICT,
+    patch_id                    UUID NOT NULL REFERENCES patches(patch_id) ON DELETE RESTRICT,
+    diagnosis_id                UUID NOT NULL REFERENCES diagnoses(diagnosis_id) ON DELETE RESTRICT,
+    approver_user_id            UUID NOT NULL,
+    approver_role               TEXT NOT NULL CHECK (approver_role IN ('Approver', 'Administrator')),
+    triggering_deploy_author_id UUID,
+    decision                    approval_decision_enum NOT NULL,
+    decision_notes              TEXT,
+    rejection_category          TEXT,
+    approved_hash_h0            CHAR(64) NOT NULL,
+    base_commit_sha             VARCHAR(40) NOT NULL,
+    target_path                 TEXT NOT NULL,
+    env_hash                    CHAR(64) NOT NULL,
+    dossier_sha256              CHAR(64) NOT NULL,
+    supersedes_approval_id      UUID REFERENCES approvals(approval_id) ON DELETE RESTRICT,
+    requested_at                TIMESTAMPTZ NOT NULL,
+    decided_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at                  TIMESTAMPTZ NOT NULL,
+    CHECK (triggering_deploy_author_id IS NULL OR approver_user_id <> triggering_deploy_author_id)
+);
+CREATE INDEX idx_approvals_history ON approvals (incident_id, decided_at ASC, approval_id ASC);
+
+-- 5. Execution Retries, External Outcomes & Verification
+CREATE TABLE execution_attempts (
+    attempt_id                  UUID PRIMARY KEY,
+    operation_id                UUID NOT NULL REFERENCES action_operations(operation_id) ON DELETE RESTRICT,
+    approval_id                 UUID NOT NULL REFERENCES approvals(approval_id) ON DELETE RESTRICT,
+    attempt_number              SMALLINT NOT NULL CHECK (attempt_number >= 1),
+    trigger_reason              TEXT NOT NULL,
+    fingerprint_check_passed    BOOLEAN NOT NULL,
+    external_probe_status       external_probe_enum NOT NULL DEFAULT 'NOT_NEEDED',
+    status                      attempt_status_enum NOT NULL,
+    error_code                  TEXT,
+    started_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at                 TIMESTAMPTZ,
+    UNIQUE (operation_id, attempt_number)
+);
+
+CREATE TABLE execution_outcomes (
+    outcome_id                  UUID PRIMARY KEY,
+    attempt_id                  UUID NOT NULL REFERENCES execution_attempts(attempt_id) ON DELETE RESTRICT,
+    outcome_phase               outcome_phase_enum NOT NULL,
+    normalized_status           outcome_status_enum NOT NULL,
+    http_status_code            SMALLINT,
+    external_execution_ref      TEXT,
+    deployed_ref                TEXT,
+    rollback_ref                TEXT,
+    sanitized_payload_summary   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    raw_response_artifact_id    UUID REFERENCES artifacts(artifact_id) ON DELETE RESTRICT,
+    response_sha256             CHAR(64),
+    received_at                 TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE verification_records (
+    verification_id         UUID PRIMARY KEY,
+    incident_id             UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    action_id               UUID NOT NULL REFERENCES proposed_actions(action_id) ON DELETE RESTRICT,
+    outcome_id              UUID NOT NULL REFERENCES execution_outcomes(outcome_id) ON DELETE RESTRICT,
+    rollout_stage           rollout_stage_enum NOT NULL,
+    window_start            TIMESTAMPTZ NOT NULL,
+    window_end              TIMESTAMPTZ NOT NULL,
+    baseline_vs_observed    JSONB NOT NULL,
+    verdict                 verification_verdict_enum NOT NULL,
+    verdict_reason          TEXT NOT NULL,
+    rollback_triggered      BOOLEAN NOT NULL DEFAULT FALSE,
+    rollback_action_id      UUID REFERENCES proposed_actions(action_id) ON DELETE RESTRICT,
+    verified_at             TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 6. Model Audit & Budget Reservations
+CREATE TABLE model_attempts (
+    attempt_id              UUID PRIMARY KEY,
+    incident_id             UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    logical_call_id         UUID NOT NULL,
+    attempt_number          SMALLINT NOT NULL CHECK (attempt_number BETWEEN 1 AND 5),
+    provider                TEXT NOT NULL CHECK (provider IN ('anthropic', 'openai')),
+    model_id                TEXT NOT NULL,
+    is_fallback             BOOLEAN NOT NULL DEFAULT FALSE,
+    prompt_artifact_id      UUID NOT NULL REFERENCES artifacts(artifact_id) ON DELETE RESTRICT,
+    response_artifact_id    UUID REFERENCES artifacts(artifact_id) ON DELETE RESTRICT,
+    outcome_status          model_outcome_enum NOT NULL,
+    validation_error        TEXT,
+    input_tokens            INTEGER NOT NULL CHECK (input_tokens >= 0),
+    output_tokens           INTEGER NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
+    cost_usd                NUMERIC(10, 4) NOT NULL CHECK (cost_usd >= 0),
+    duration_ms             INTEGER NOT NULL CHECK (duration_ms >= 0),
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (logical_call_id, attempt_number)
+);
+
+CREATE TABLE incident_budgets (
+    incident_id         UUID PRIMARY KEY REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    hard_cap_usd        NUMERIC(10, 4) NOT NULL DEFAULT 20.0000,
+    hard_cap_tokens     INTEGER NOT NULL DEFAULT 500000,
+    hard_cap_calls      INTEGER NOT NULL DEFAULT 50,
+    spent_usd           NUMERIC(10, 4) NOT NULL DEFAULT 0.0000,
+    reserved_usd        NUMERIC(10, 4) NOT NULL DEFAULT 0.0000,
+    spent_tokens        INTEGER NOT NULL DEFAULT 0,
+    reserved_tokens     INTEGER NOT NULL DEFAULT 0,
+    calls_used          INTEGER NOT NULL DEFAULT 0,
+    is_frozen           BOOLEAN NOT NULL DEFAULT FALSE,
+    override_granted_by UUID,
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (spent_usd + reserved_usd <= hard_cap_usd OR override_granted_by IS NOT NULL),
+    CHECK (spent_tokens + reserved_tokens <= hard_cap_tokens OR override_granted_by IS NOT NULL),
+    CHECK (calls_used <= hard_cap_calls OR override_granted_by IS NOT NULL)
+);
+
+CREATE TABLE org_monthly_budgets (
+    org_id          UUID NOT NULL,
+    budget_period   CHAR(7) NOT NULL,
+    hard_cap_usd    NUMERIC(12, 4) NOT NULL,
+    spent_usd       NUMERIC(12, 4) NOT NULL DEFAULT 0.0000,
+    reserved_usd    NUMERIC(12, 4) NOT NULL DEFAULT 0.0000,
+    is_frozen       BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (org_id, budget_period),
+    CHECK (spent_usd + reserved_usd <= hard_cap_usd OR is_frozen = FALSE)
+);
+
+CREATE TABLE budget_reservations (
+    reservation_id          UUID PRIMARY KEY,
+    incident_id             UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    org_id                  UUID NOT NULL,
+    budget_period           CHAR(7) NOT NULL,
+    logical_call_id         UUID NOT NULL UNIQUE,
+    reserved_input_tokens   INTEGER NOT NULL CHECK (reserved_input_tokens BETWEEN 0 AND 100000),
+    reserved_output_tokens  INTEGER NOT NULL CHECK (reserved_output_tokens BETWEEN 0 AND 8000),
+    reserved_cost_usd       NUMERIC(10, 4) NOT NULL CHECK (reserved_cost_usd >= 0),
+    actual_cost_usd         NUMERIC(10, 4),
+    status                  reservation_status_enum NOT NULL DEFAULT 'RESERVED',
+    expires_at              TIMESTAMPTZ NOT NULL,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    settled_at              TIMESTAMPTZ,
+    FOREIGN KEY (org_id, budget_period) REFERENCES org_monthly_budgets(org_id, budget_period) ON DELETE RESTRICT
+);
+
+-- 7. Timeline, Outbox, Inbox & API Idempotency
+CREATE TABLE incident_timeline (
+    event_id            UUID PRIMARY KEY,
+    incident_id         UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    sequence_number     INTEGER NOT NULL CHECK (sequence_number >= 1),
+    specversion         TEXT NOT NULL DEFAULT '1.0',
+    source              TEXT NOT NULL,
+    event_type          TEXT NOT NULL,
+    actor               TEXT NOT NULL,
+    action_summary      TEXT NOT NULL,
+    from_state          incident_state_enum,
+    to_state            incident_state_enum,
+    step_duration_ms    INTEGER,
+    step_cost_usd       NUMERIC(10, 4),
+    artifact_ids        UUID[] NOT NULL DEFAULT '{}',
+    traceparent         TEXT,
+    data                JSONB NOT NULL DEFAULT '{}'::jsonb,
+    occurred_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (incident_id, sequence_number)
+);
+CREATE INDEX idx_timeline_global_export ON incident_timeline (occurred_at ASC, incident_id, sequence_number ASC);
+
+CREATE TABLE outbox_events (
+    outbox_id           UUID PRIMARY KEY,
+    incident_id         UUID NOT NULL REFERENCES incidents(incident_id) ON DELETE RESTRICT,
+    event_id            UUID NOT NULL UNIQUE,
+    sequence_number     INTEGER NOT NULL,
+    destination_kind    TEXT NOT NULL CHECK (destination_kind IN ('TEMPORAL_START', 'FANOUT_EVENT')),
+    event_type          TEXT NOT NULL,
+    payload             JSONB NOT NULL,
+    status              outbox_status_enum NOT NULL DEFAULT 'PENDING',
+    retry_count         SMALLINT NOT NULL DEFAULT 0,
+    next_attempt_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_error          TEXT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    delivered_at        TIMESTAMPTZ
+);
+CREATE INDEX idx_outbox_pending
+    ON outbox_events (next_attempt_at ASC, created_at ASC)
+    WHERE status = 'PENDING';
+
+CREATE TABLE processed_events (
+    consumer_name   TEXT NOT NULL,
+    event_id        UUID NOT NULL,
+    processed_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (consumer_name, event_id)
+);
+
+CREATE TABLE idempotency_records (
+    idempotency_key UUID NOT NULL,
+    endpoint        TEXT NOT NULL,
+    request_hash    CHAR(64) NOT NULL,
+    response_status SMALLINT NOT NULL,
+    response_json   JSONB NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at      TIMESTAMPTZ NOT NULL DEFAULT (now() + INTERVAL '24 hours'),
+    PRIMARY KEY (idempotency_key, endpoint)
+);
+
+-- 8. Append-Only Immutability Triggers
+CREATE OR REPLACE FUNCTION prevent_append_only_mutation()
+RETURNS TRIGGER AS $$
+BEGIN
+    RAISE EXCEPTION 'Table % is append-only; % is prohibited', TG_TABLE_NAME, TG_OP;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_approvals_immutable
+    BEFORE UPDATE OR DELETE ON approvals
+    FOR EACH ROW EXECUTE FUNCTION prevent_append_only_mutation();
+
+CREATE TRIGGER trg_execution_outcomes_immutable
+    BEFORE UPDATE OR DELETE ON execution_outcomes
+    FOR EACH ROW EXECUTE FUNCTION prevent_append_only_mutation();
+
+CREATE TRIGGER trg_model_attempts_immutable
+    BEFORE UPDATE OR DELETE ON model_attempts
+    FOR EACH ROW EXECUTE FUNCTION prevent_append_only_mutation();
+
+CREATE TRIGGER trg_incident_timeline_immutable
+    BEFORE UPDATE OR DELETE ON incident_timeline
+    FOR EACH ROW EXECUTE FUNCTION prevent_append_only_mutation();
+```
+
+</details>
+
+---
+
+## Appendix B: Full Pydantic v2 Contracts
+
+<details>
+<summary>Click to expand Python 3.11+ / Pydantic v2 contract definitions</summary>
+
+```python
+from datetime import datetime
+from enum import StrEnum
+from typing import Annotated, Any, Literal, Union
+from uuid import UUID
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class Environment(StrEnum):
+    PRODUCTION = "production"
+    STAGING = "staging"
+    CANARY = "canary"
+
+
+class IncidentState(StrEnum):
+    DETECTED = "Detected"
+    NOTIFIED = "Notified"
+    INVESTIGATING = "Investigating"
+    DIAGNOSIS_PROPOSED = "DiagnosisProposed"
+    SANDBOX_TESTING = "SandboxTesting"
+    AWAITING_DEPLOY_APPROVAL = "AwaitingDeployApproval"
+    DEPLOYED = "Deployed"
+    VERIFYING = "Verifying"
+    CLOSED = "Closed"
+    INCONCLUSIVE = "Inconclusive"
+    CANCELLED = "Cancelled"
+    RECURRED = "Recurred"
+
+
+class IntakePayloadSchema(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    service_id: str = Field(min_length=1, max_length=128)
+    environment: Environment
+    timestamp: datetime
+    symptom: str = Field(min_length=1, max_length=500)
+    source_endpoint: str = Field(min_length=1, max_length=256)
+    external_alert_ref: str | None = Field(default=None, max_length=256)
+    error_signature: str | None = Field(default=None, max_length=256)
+    base_commit_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{7,40}$")
+
+    @field_validator("environment", mode="before")
+    @classmethod
+    def normalize_env_alias(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            aliases = {"prod": "production", "stage": "staging"}
+            return aliases.get(v.strip().lower(), v.strip().lower())
+        return v
+
+
+class IntakeAckResponse(BaseModel):
+    incident_id: UUID
+    status: Literal["ACCEPTED", "DUPLICATE_RECORDED", "REOPENED_RECURRED"]
+    state: IncidentState
+    occurrence_count: int
+    needs_info: bool
+
+
+class LogEvidencePayload(BaseModel):
+    kind: Literal["LOG"] = "LOG"
+    level: str
+    service: str
+    sanitized_lines: list[str] = Field(max_length=200)
+    stack_trace_excerpt: str | None = None
+
+
+class MetricEvidencePayload(BaseModel):
+    kind: Literal["METRIC"] = "METRIC"
+    metric_name: str
+    value: float
+    baseline_value: float | None = None
+    unit: str
+    aggregation: str
+    window_start: datetime
+    window_end: datetime
+    labels: dict[str, str] = Field(default_factory=dict)
+
+
+class TraceSpanSummary(BaseModel):
+    span_id: str
+    parent_span_id: str | None = None
+    service: str
+    operation: str
+    duration_ms: float
+    status: str
+
+
+class TraceEvidencePayload(BaseModel):
+    kind: Literal["TRACE"] = "TRACE"
+    trace_id: str
+    root_service: str
+    total_duration_ms: float
+    error_span_id: str | None = None
+    critical_spans: list[TraceSpanSummary] = Field(max_length=50)
+
+
+class ConfigDiffEvidencePayload(BaseModel):
+    kind: Literal["CONFIG_DIFF"] = "CONFIG_DIFF"
+    file_path: str
+    commit_sha: str
+    changed_keys: list[str]
+    sanitized_diff_excerpt: str
+
+
+EvidencePayloadUnion = Annotated[
+    Union[
+        LogEvidencePayload,
+        MetricEvidencePayload,
+        TraceEvidencePayload,
+        ConfigDiffEvidencePayload,
+    ],
+    Field(discriminator="kind"),
+]
+
+
+class ApproveRequest(BaseModel):
+    patch_id: UUID
+    expected_patch_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_state_version: int = Field(ge=1)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class ApproveResponse(BaseModel):
+    approval_id: UUID
+    incident_id: UUID
+    decision: Literal["APPROVED"]
+    approved_hash_h0: str
+    expires_at: datetime
+
+
+class RejectRequest(BaseModel):
+    patch_id: UUID
+    expected_state_version: int = Field(ge=1)
+    category: Literal["UNSAFE_BLAST_RADIUS", "WRONG_ROOT_CAUSE", "BAD_TIMING", "OTHER"]
+    reason: str = Field(min_length=5, max_length=2000)
+
+
+class CancelRequest(BaseModel):
+    mode: Literal["SOFT", "HARD"] = "SOFT"
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class StandardErrorResponse(BaseModel):
+    error_code: str
+    message: str
+    request_id: UUID
+    timestamp: datetime
+
+
+class CloudEventEnvelope(BaseModel):
+    specversion: Literal["1.0"] = "1.0"
+    id: UUID
+    source: str
+    type: str
+    subject: str
+    time: datetime
+    datacontenttype: Literal["application/json"] = "application/json"
+    sequence: int = Field(ge=1)
+    traceparent: str | None = None
+    data: dict[str, Any]
+```
+
+</details>
