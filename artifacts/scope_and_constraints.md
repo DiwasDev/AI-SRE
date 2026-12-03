@@ -1,337 +1,384 @@
 # AI SRE Platform — Artifact 2: Scope & Constraints Document
 
-**Layer 2 — Scope & Constraints** · Built from: [Artifact 1: Product Requirements Document](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/product_requirement.md) · *Approved specifications compiled from team discussions, Claude & ChatGPT evaluations, and the Layer 2 Conversation Log*
+**Layer 2 — Scope & Constraints** · Built strictly from: [Artifact 1: Product Requirements Document](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/product_requirement.md) and [Layer 2 Conversation Log](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/conversation%20log/layer_2_conversation_log.md)
 
 ---
 
-## Executive Summary & Layer Alignment
+## Executive Summary & Alignment with PRD
 
-Layer 1 established the problem: incident investigation is manual, slow, fragmented across silos, and dependent on tacit human judgment. 
+Artifact 1 (PRD) established the core problem: the end-to-end loop from detecting an incident to a verified recovery is manual, slow, fragmented across scattered telemetry, and dependent on tacit human judgment. To fit a 6-month, small-budget build, the PRD defines a thin, working end-to-end slice across the incident lifecycle (`detect` $\rightarrow$ `investigate` $\rightarrow$ `propose & sandbox test` $\rightarrow$ `human approve` $\rightarrow$ `AI deploy` $\rightarrow$ `verify` $\rightarrow$ `close`).
 
-**Layer 2 establishes the strict boundaries, architectural constraints, and operational limitations** for the 6-month Minimum Viable Product (MVP). The overarching principle governing Layer 2 is **narrow depth over broad breadth**: validating the end-to-end incident lifecycle (detection $\rightarrow$ diagnosis $\rightarrow$ fix proposal $\rightarrow$ autonomous sandbox verification $\rightarrow$ single-gate human approval $\rightarrow$ AI deployment & recovery) on a tightly controlled environment before attempting enterprise-wide generality.
+**Artifact 2 establishes the operational scope, boundaries, budgets, provider assumptions, non-goals, and unresolved dependencies** for that 6-month MVP, strictly reflecting the approved decisions in the Layer 2 Conversation Log and the product boundaries in the PRD.
 
 ```mermaid
 flowchart LR
-    L1["Layer 1: Problem Discovery<br/>(Core Lifecycle & Trust Needs)"] --> L2["Layer 2: Scope & Constraints<br/>(1 Team, 1 App, Python, Cloud, Modular Monolith)"]
-    L2 --> L3["Layer 3: Architecture & Design<br/>(Components, APIs & State Machine)"]
-    L2 --> L4["Layer 4: Verification & Sandbox<br/>(Test Harness & Validation Gates)"]
-    style L1 fill:#e0f2fe,stroke:#0369a1,color:#000
-    style L2 fill:#fef3c7,stroke:#b45309,color:#000
-    style L3 fill:#f3e8ff,stroke:#6b21a8,color:#000
-    style L4 fill:#dcfce7,stroke:#15803d,color:#000
+    A1["Artifact 1: PRD<br/>(Problem, Lifecycle, Trust & Thin Slice)"] --> A2["Artifact 2: Scope & Constraints<br/>(1 Org / 1 Team / 1 Python App, Cloud VM, Modular Monolith)"]
+    style A1 fill:#e0f2fe,stroke:#0369a1,color:#000
+    style A2 fill:#fef3c7,stroke:#b45309,color:#000
 ```
 
 ---
 
-## Required Sections Compliance Checklist
+## Deliverable Sections Checklist
 
-| Required Section | Questions This Section Answers | Status | Primary Focus in this Document |
-| :--- | :--- | :---: | :--- |
-| **2.1 Supported environments** | Q2.3, Q2.9, Q2.14 | ☑ Done | Cloud-only host, Docker Compose (no K8s for host), ephemeral sandbox |
-| **2.2 Supported application types** | Q2.2, Q2.6, Q2.10 | ☑ Done | Python 3.11+ web apps, YAML/JSON/.env configs, modular monolith |
-| **2.3 Deployment boundaries** | Q2.1, Q2.4, Q2.5, Q2.8, Q2.13, Q2.14 | ☑ Done | 1 Org / 1 Team / 1 App, single-tenant multi-instance, read-only telemetry, single approval gate |
-| **2.4 Budget constraints** | Q2.12, Q2.15, Q2.16, Q2.17, Q2.18 | ☑ Done | Monthly cap, per-incident freeze with human unfreeze, MTTR benchmark |
-| **2.5 Provider assumptions** | Q2.4, Q2.6, Q2.11, Q2.19, Q2.21 | ☑ Done | Swappable LLM connector (Claude/OpenAI), circuit-breaker fallback, PostgreSQL state DB |
-| **2.6 Explicit non-goals** | Q2.1, Q2.2, Q2.3, Q2.7, Q2.8, Q2.9, Q2.10, Q2.11, Q2.12, Q2.13, Q2.14 | ☑ Done | Comprehensive catalog of what the MVP will strictly NOT do |
-| **2.7 Unresolved dependencies** | Q2.20, Q2.22, Q2.23 | ☑ Done | 5 architecture-breaking assumptions, open dependency register & deadlines |
+| Required Deliverable Section | Layer 2 Log Questions Answered | PRD Inputs | Status |
+| :--- | :--- | :--- | :---: |
+| **2.1 Supported Environments** | Q2.3, Q2.7, Q2.9, Q2.14 | Reference scenario, § 1.4, § 1.5, § 1.6 | ☑ Complete |
+| **2.2 Supported Application Types** | Q2.2, Q2.6, Q2.10 | Reference scenario, § 1.3 | ☑ Complete |
+| **2.3 Deployment Boundaries** | Q2.1, Q2.4, Q2.5, Q2.6, Q2.8, Q2.13, Q2.14 | § 1.2, § 1.3, § 1.4, § 1.5 | ☑ Complete |
+| **2.4 Budget Constraints** | Q2.12, Q2.15, Q2.16, Q2.17, Q2.18 | § 1.6 (6-month / small budget, Time/Cost/Resources) | ☑ Complete |
+| **2.5 Provider Assumptions** | Q2.4, Q2.5, Q2.6, Q2.11, Q2.19 | § 1.3, § 1.4, Assumptions carried forward | ☑ Complete |
+| **2.6 Explicit Non-Goals** | Q2.1–Q2.14 | § 1.7 Explicit non-goals | ☑ Complete |
+| **2.7 Unresolved Dependencies** | Q2.1–Q2.20 (Open Unknowns, Assumptions & Disagreements) | § 1.6 open item, Assumptions carried forward | ☑ Complete |
 
 ---
 
-## Reference Scenario Anchor
+## Reference Scenario Anchor (From PRD)
 
-Every boundary, technology selection, and constraint in this document is anchored to the reference scenario defined in Layer 1:
+Every boundary and constraint in this document stays consistent with the PRD reference scenario:
 
-1. **Target Organization:** Operates a production Python web application.
-2. **Trigger Event:** An automated deployment executes, changing a configuration parameter.
-3. **Failure Mode:** The application starts returning HTTP 500 errors.
-4. **Detection:** The existing monitoring platform detects elevated 5xx error rates and triggers an alert.
-5. **Resolution Goal:** Diagnose the root cause to the configuration diff, test a candidate repair autonomously in an isolated sandbox, obtain human sign-off for production deployment, execute deployment via AI, and verify recovery against baseline metrics.
+1. An organization operates a Python web application.
+2. An engineer deploys a new version.
+3. The deployment changes a configuration value.
+4. The application starts returning HTTP 500 errors.
+5. The monitoring system detects the incident.
 
 ---
 
 ## 2.1 Supported Environments
 
-*Answers: Q2.3, Q2.9, Q2.14*
+*Answers: Q2.3, Q2.7, Q2.9, Q2.14 · Aligns with PRD Reference Scenario, § 1.4–1.6*
 
-### Boundaries & Constraints
-
-* **Public Cloud-Hosted Only:** The platform itself and the target application it monitors will reside strictly on **public cloud infrastructure** (AWS, GCP, or Azure). On-premise enterprise datacenters and air-gapped private networks are strictly out of scope for the MVP due to networking and 6-month budget limits.
-* **Platform Hosting (No Kubernetes for Host):**
-  * Deploying the AI SRE platform on Kubernetes is **strictly out of scope for the MVP**. 
-  * The platform executes as lightweight **Docker containers managed via Docker Compose on a single cloud Virtual Machine (VM)**.
-  * All platform modules are containerized from day one to ensure zero-effort migration to Kubernetes if future scaling demands it.
-* **Monitored Application Runtime:** Whether the monitored target application runs on Kubernetes or a standalone VM does not impact the platform; if the target app runs on K8s, the platform interacts with it purely via read-only APIs.
-* **Ephemeral Disposable Execution Sandbox:**
-  * Candidate fixes are tested inside a **fresh, isolated Docker container** provisioned on demand and destroyed immediately after automated verification.
-  * **Zero Production Connectivity:** Sandboxes have zero network routes to production databases and zero access to production credentials.
+* **Cloud-Hosted MVP Only (Q2.3):**
+  * The MVP is **cloud-hosted** and monitors **one cloud-hosted Python application**.
+  * **Private infrastructure and local self-hosted LLMs are strictly out of scope** for the MVP (dual support compromises the 6-month timeline, and data leakage to external LLMs is tracked as a key compliance risk).
+  * Hosting and LLM provider abstractions are kept decoupled to allow private migration later (`[Provisional Assumption]` — see § 2.7).
+* **Platform Hosting — Docker Containers on a Single Cloud VM (Q2.9):**
+  * **Kubernetes is strictly out of scope for hosting the platform** in the MVP; operational overhead outweighs the benefit for MVP load.
+  * The platform runs as **Docker containers on a single cloud VM**, with all components packaged in Docker from day one for future portability (`[Provisional Assumption]` that a single VM container setup handles MVP incident volume).
+  * **Kubernetes Revisit Triggers:** Multi-team scale, concurrent incident spikes, or high-availability SLAs.
+  * **Target App Runtime:** Whether the monitored target application itself runs on Kubernetes remains an open unknown and does not require the platform host to run on Kubernetes.
+* **Ephemeral Disposable Sandbox Environment (Q2.14):**
+  * Candidate repairs are tested in an **ephemeral, isolated sandbox container** provisioned fresh per incident and destroyed after verification.
+  * **Zero Production Access:** The sandbox has no network route to production, no production credentials, and operates only on **synthetic or sanitized data**.
+  * **Lifecycle Flow:** Autonomous sandbox testing (no human approval required to test in sandbox) $\rightarrow$ human approves deployment $\rightarrow$ canary rollout with automated rollback.
+* **Testing & Incident Dataset Environments (Q2.7):**
+  * **Phase 1 (Development & Harness):** Reproducible **synthetic fixtures** modeling the reference scenario (Python app with an injected configuration bug).
+  * **Phase 2 (Validation):** Replay **sanitized historical incidents** with PII and secrets scrubbed.
+  * **Live Production Incident Testing Excluded:** Early MVP testing against live production incidents is out of scope due to data leakage and safety risks.
 
 ```mermaid
 flowchart TD
-    subgraph Cloud_VM["Single Cloud Virtual Machine (Platform Host)"]
-        subgraph Docker_Compose["AI SRE Platform Runtime (Docker Compose)"]
-            Ingest["Telemetry Ingestion"]
-            Reason["LLM Reasoning Core"]
-            FixGen["Fix Generator"]
-            ApprovalMgr["Human Approval Manager (Single Gate)"]
-            Deployer["AI Deployment Executor"]
-            AuditLedger["Audit Trail Module"]
+    subgraph Cloud_VM["Single Cloud VM (Platform Host)"]
+        subgraph Containers["AI SRE Platform (Docker Containers — Modular Monolith)"]
+            Det["Detection"]
+            Tri["Triage & Evidence"]
+            Fix["Fix Proposal"]
+            App["Approval Gate"]
+            Aud["Audit Log"]
         end
-        StateDB[("Local PostgreSQL<br/>Metadata & Audit")]
-        AuditLedger --> StateDB
     end
 
-    subgraph Ephemeral_Compute["Disposable Compute (Ephemeral Sandbox)"]
-        Sandbox["Ephemeral Docker Sandbox<br/>(Clean Environment per Incident)"]
+    subgraph Sandbox_Env["Isolated Ephemeral Sandbox Container"]
+        SB["Fresh Container per Incident<br/>(Synthetic/Sanitized Data, Zero Prod Route)"]
     end
 
-    TargetApp["Target Python Web App<br/>(Production Host)"]
+    Target["Target Python Web App<br/>(Cloud-Hosted Production)"]
 
-    FixGen -->|"Mount & Test Proposed Fix (Autonomous)"| Sandbox
-    Sandbox -->|"Verification Results (Pass/Fail)"| ApprovalMgr
-    ApprovalMgr -->|"Human Approves Production Deploy"| Deployer
-    Deployer -->|"Execute Rollback-Ready Deploy"| TargetApp
-    style Docker_Compose fill:#eff6ff,stroke:#1e40af,color:#000
-    style Sandbox fill:#fef2f2,stroke:#dc2626,color:#000
+    Fix -->|"Autonomous Sandbox Test"| SB
+    SB -->|"Verification Results"| App
+    App -->|"Human Deployment Approval"| Target
+    style Containers fill:#eff6ff,stroke:#1d4ed8,color:#000
+    style Sandbox_Env fill:#fef2f2,stroke:#dc2626,color:#000
 ```
 
 ---
 
 ## 2.2 Supported Application Types
 
-*Answers: Q2.2, Q2.6, Q2.10*
+*Answers: Q2.2, Q2.6, Q2.10 · Aligns with PRD Reference Scenario & § 1.3*
 
-### Boundaries & Constraints
-
-* **Programming Language Support:** **Python only** (specifically modern Python 3.11+). Non-Python runtimes (Java, C#/.NET, Node.js, Go) and heterogeneous cross-language microservice chains are strictly out of scope.
-* **Configuration Formats:** First-class parsing and validation support for configuration formats used in the reference scenario: **YAML, JSON, `.env` files, and standard environment variables**.
-* **Application Architecture (Modular Monolith):** The platform is structured as a **Modular Monolith**—a single deployable codebase featuring clean internal module boundaries (Ingestion, Investigation, Reasoning, Fix Generation, Human Approvals, Audit). Distributed microservices are rejected to prevent distributed tracing overhead and networking latency.
-* **Deployment Automation Requirement:**
-  * Only applications deployed via **automated CI/CD pipelines** (e.g., GitHub Actions) are supported.
-  * **Manual, non-automated deployments (e.g. ad-hoc SSH scripts, manual file copies) are strictly out of scope**, as they do not provide reliable commit SHAs or deployment timestamps needed for automated root-cause correlation.
+* **Programming Language & Configuration Support (Q2.2):**
+  * **Any Language for Model Reasoning:** Because the underlying foundation model understands any programming language, the platform is not limited to Python for reading code, logs, or diagnosing issues.
+  * **Reference Scenario & Sandbox Focus:** The reference scenario and initial deterministic sandbox/test runners target **Python** (e.g., `3.11+`) and standard configuration formats (**YAML, JSON, and `.env`**), with decoupled execution runners allowing additional language runtimes to be plugged in incrementally (`[Provisional Assumption]`).
+  * **Configuration Formats & Drift:** Configuration files and version drift are tracked risks.
+* **Platform Application Architecture — Modular Monolith (Q2.10):**
+  * Built as a **modular monolith**: a single deployable unit with decoupled internal modules for **detection, triage, fix, approval, and audit**.
+  * Distributed microservices are rejected for the MVP because network latency and distributed debugging defeat SRE tooling objectives.
+  * The **test sandbox is the only separate, isolated environment**.
+  * Microservices decomposition is deferred until multi-team independent scaling is required (`[Provisional Assumption]` that clean internal module interfaces enable future service extraction).
+* **Automated Deployment Requirement (Q2.6):**
+  * Supports applications deployed via **one automated CI/CD tool and one Git repository** (e.g., GitHub & GitHub Actions).
+  * **Manual deployments are strictly out of scope**, as automated correlation of deploy time with error start, commit diffs, config changes, and rollback versions requires structured CI/CD history.
 
 ---
 
 ## 2.3 Deployment Boundaries
 
-*Answers: Q2.1, Q2.4, Q2.5, Q2.6, Q2.8, Q2.13, Q2.14*
+*Answers: Q2.1, Q2.4, Q2.5, Q2.6, Q2.8, Q2.13, Q2.14 · Aligns with PRD § 1.2–1.5*
 
-### Boundaries & Constraints
-
-* **Single Organization, Single Team, Single Application:** For the MVP, the platform will be deployed within **one organization** and initially serve **one engineering team** responsible for **one target application** (the reference scenario Python web app).
-* **Single-Tenant Multi-Instance Topology:**
-  * The platform software is designed as **single-tenant**. A single running instance serves exactly one team and one application context.
-  * Shared-cluster multi-tenancy (where multiple companies share databases and memory) is **prohibited for the MVP**.
-  * If a secondary team or organization tests the platform, they will be provisioned a **completely isolated server instance (Multi-Instance)**.
-* **Telemetry & Source Code Access Boundaries:**
-  * Integration is restricted to **one monitoring tool** (e.g. Datadog or Prometheus) and **one Git repository / CI/CD tool** (e.g. GitHub & GitHub Actions).
-  * Access is **strictly read-only** via a dedicated service account. Queries are bounded strictly to the incident time window ($t_{\text{alert}} - 30\text{m}$ to $t_{\text{alert}} + 15\text{m}$).
-  * Write permissions are restricted exclusively to creating **isolated candidate fix branches and draft Pull Requests** for sandbox evaluation—never direct pushes or automated merges to production/main branches.
-* **Single-Gate ("One-Bit") Human Approval Boundary:**
-  * **Autonomous Sandbox Testing:** Candidate fixes are mounted and tested inside the isolated ephemeral sandbox completely autonomously (no human approval required to test in the sandbox).
-  * **Single Mandatory Gate Before Production:** The AI is strictly forbidden from modifying production or merging code autonomously. Exactly one mandatory human approval gate is enforced: **Human authorizes production deployment (and code merge)** after reviewing the proposed fix and sandbox verification results.
-  * **AI-Executed Deployment:** Once the human signs off at this single gate, the deployment to production is executed automatically by the AI platform (with automated rollback ready).
-* **User Interface Boundary:** Primary interaction is via an **HTTP REST API** paired with a **single-page operational Web UI**. Complex multi-tenant dashboards are excluded; a CLI is maintained as an optional convenience ("may use").
+* **Single Organization, Single Team, Single Application (Q2.1):**
+  * MVP scope is strictly **1 organization, 1 engineering team, and 1 target application**.
+  * Multi-organization and cross-team deployments are deferred post-MVP.
+* **Multi-Tenant Architecture with Strict Tenant Isolation (Q2.13):**
+  * The platform supports **multi-tenancy with strict tenant isolation**.
+  * **Data & RAG Isolation:** Tenant data, telemetry, and RAG vector stores are **never pooled across organizations**, enforced via `org_id` tagging and strict tenant-isolated storage and access boundaries (`[Provisional Assumption]` that tenant-isolated partitioning prevents cross-tenant leakage).
+* **Monitoring Integration Boundary (Q2.4 & PRD § 1.4–1.5):**
+  * Integrates with **one existing monitoring tool** used by the target team via **read-only access**; the platform **does not replace existing monitoring**.
+  * **Dual Usage:**
+    1. Webhook receives the alert and a bounded API pulls logs/metrics for the incident time window to support root-cause diagnosis.
+    2. Post-fix baseline verification confirms recovery against an agreed baseline held for an agreed period (the platform may not declare an incident resolved on its own claim alone).
+  * Other monitoring platforms are out of scope.
+* **Telemetry & Data Access Boundary (Q2.5 & PRD § 1.3–1.4):**
+  * Uses a **dedicated read-only service account** for the target app's logs, metrics, and traces, with **least-privilege permission scoping per data source** and queries bounded strictly to the target application and incident time window.
+  * **PII and secrets are sanitized prior to LLM processing**, and **all telemetry queries are audit-logged**.
+  * Self-hosting an LLM does not substitute for data access controls or PII sanitization.
+  * **Incomplete Telemetry Behavior (PRD § 1.4 UC5):** When telemetry is incomplete, the platform explicitly states that it cannot establish a root cause, lists what is missing, reports its confidence level, and requests the missing information rather than guessing.
+* **CI/CD & Source Code Access Boundary (Q2.6):**
+  * Investigation is **strictly read-only** (correlating deploy timestamps, commit diffs, config changes, and rollback versions). Note that some configuration values may reside in environment variables or secret managers rather than Git.
+  * Write access is restricted solely to creating **draft PRs / sandbox branches** for proposed fixes.
+* **Human-in-the-Loop Approval & Deployment Boundary (Q2.14 & PRD § 1.3–1.5):**
+  * **Autonomous Sandbox Testing:** Proposing and testing fixes in the isolated sandbox runs autonomously with no human approval gate required.
+  * **Mandatory Production Deployment Gate:** The AI is strictly forbidden from merging or deploying to production directly. Human authorization is required before production deployment and code merge.
+  * **Tiered Approver Accountability (PRD § 1.4 UC3 & § 1.5):** Minor, reversible changes may be approved by the on-duty engineer directly; higher-risk changes require a named owner (with backup) and escalate if nobody responds in time. The platform makes the risk-empowered approver explicit.
+  * **AI-Executed Canary Rollout & Rollback (Q2.14 & PRD § 1.5):** Once approved by a human, deployment is executed by the AI as a canary rollout with automated rollback ready (rollback must always be possible).
+* **User Interfaces & Approval Gate UX (Q2.8):**
+  * Core **HTTP API** + **lightweight single-page Web UI**.
+  * Web UI displays: **incident timeline, root-cause evidence, human approval action buttons, recovery status, and audit log**.
+  * **CLI is optional (`"may use"`)**, not a mandatory MVP deliverable.
+  * **UI Fallback Ladder:** `Single-page Web UI` $\rightarrow$ `Minimal static status viewer` $\rightarrow$ `API-only`.
 
 ```mermaid
 flowchart TD
-    subgraph Multi_Instance_Topology["Deployment Boundary: Isolated Multi-Instance"]
-        subgraph Instance_A["Target Org Instance (MVP Scope)"]
-            AppA["Target Python Web App<br/>(Cloud Hosted)"]
-            PlatA["AI SRE Platform Instance<br/>(Docker on Cloud VM)"]
-            DBA[("PostgreSQL DB<br/>(Instance A State)")]
-            PlatA --> AppA
-            PlatA --> DBA
-        end
-        subgraph Instance_B["Secondary Org Instance (Post-MVP / Future)"]
-            AppB["Secondary App<br/>(Isolated Network)"]
-            PlatB["AI SRE Platform Instance<br/>(Isolated Instance)"]
-            DBB[("PostgreSQL DB<br/>(Instance B State)")]
-            PlatB --> AppB
-            PlatB --> DBB
-        end
+    subgraph Instance_1["Single-Tenant Instance (MVP Scope: 1 Org / 1 Team / 1 App)"]
+        WebUI["HTTP API + Single-Page Web UI<br/>(Timeline, Evidence, Approval Buttons, Recovery, Audit)"]
+        Plat["AI SRE Platform<br/>(org_id Tagged, Isolated Data & RAG Store)"]
+        Mon["1 Existing Monitoring Tool<br/>(Read-Only: Alert Intake + Diagnosis + Baseline Verification)"]
+        Git["1 Git Repo & 1 Automated CI/CD<br/>(Read-Only Triage + Draft PR / Sandbox Branch Only)"]
+        SB["Ephemeral Sandbox<br/>(Autonomous Test)"]
+        Prod["Production Target App"]
+
+        WebUI <--> Plat
+        Mon -->|"Alert Webhook + Bounded Queries"| Plat
+        Plat -->|"Read-Only Commits/Deploys + Draft PR"| Git
+        Plat -->|"Autonomous Fix Test"| SB
+        SB -->|"Test Results"| WebUI
+        WebUI -->|"Human Deploy Approval"| Plat
+        Plat -->|"Canary Deploy + Rollback Ready"| Prod
+        Mon -->|"Baseline Verification"| Plat
     end
-    style Instance_A fill:#dbeafe,stroke:#1d4ed8,color:#000
-    style Instance_B fill:#f3f4f6,stroke:#6b7280,color:#000
 ```
 
 ---
 
 ## 2.4 Budget Constraints
 
-*Answers: Q2.12, Q2.15, Q2.16, Q2.17, Q2.18*
+*Answers: Q2.12, Q2.15, Q2.16, Q2.17, Q2.18 · Aligns with PRD § 1.6*
 
-### Boundaries & Constraints
-
-* **Zero Owned GPU Hardware:** Physical GPU purchasing (CapEx) is strictly rejected. For the POC/MVP, the platform consumes pay-per-use hosted model APIs (using Anthropic Claude or OpenAI API keys). If corporate data policies strictly forbid external SaaS LLMs, the platform can rent on-demand cloud GPUs (e.g., AWS EC2 GPU / Lambda) as a fallback to host an open-weights model, but the platform is not restricted to open-weights models alone.
-* **Monthly Infrastructure Spending Cap:**
-  * Management defines a monthly budget cap.
-  * Automated alerts trigger at **30%, 50%, and 80%** of budget consumption.
-  * **At 100% budget consumption:** The platform **does not go dark**. It continues ingesting alerts and collecting raw evidence, but **automatically freezes expensive LLM reasoning and sandbox provisioning** until an administrator authorizes an emergency budget override.
-  * All sandbox containers enforce an automatic TTL (Time-To-Live) of 30 minutes to prevent zombie compute charges.
-* **Per-Incident Expenditure Freeze & Human Authority:**
-  * Every incident investigation is subject to a hard token/cost ceiling.
-  * **The Human Economic Benchmark:** The platform **must cost less money and take less time than a human engineer** handling the same incident.
-  * **The Complete Freeze Guardrail:** If an investigation reaches the per-incident limit, the system **completely freezes further model calls**.
-  * **Human Authority:** An immediate priority notification is dispatched to the on-call engineer, who possesses the explicit authority to either **keep the investigation frozen** or **authorize an override unfreeze**.
-* **Concurrency Limit (3 Concurrent Incidents):** Sized for an initial baseline of **3 simultaneous active incident investigations**. Alerts from the same deployment window are deduplicated; overflow incidents wait in a priority queue with human notification.
-* **Investigation Time Limits (Human MTTR Benchmark):**
-  * The platform's operational goal is to **decisively beat the historical human engineer triage duration**.
-  * **Staged Timeouts:** Initial Evidence Digest delivered within **< 2 minutes**; Total Investigation Ceiling capped at **15 minutes** (including sandbox test runs).
-  * **Graceful Timeout Handover:** If the 15-minute timer expires, the platform executes an automated handover to the on-call engineer with the partial evidence ledger, unresolved hypotheses, and a confidence score.
+* **Zero Owned GPU Hardware (Q2.12):**
+  * **No owned physical GPU infrastructure** for the MVP; rely on **pay-per-use external model APIs**.
+  * If strict compliance forbids cloud APIs, **rent cloud GPUs on-demand** (e.g., AWS/Lambda) before purchasing physical hardware.
+  * Physical hardware ownership is revisited only with sustained high request saturation and verified CapEx savings (`[Provisional Assumption]` that pay-per-use API costs remain negligible during 6-month single-app testing).
+* **Monthly Infrastructure Spending Cap (Q2.15):**
+  * Management sets a **monthly spending cap** with threshold alerts at **30%, 50%, and 80%**.
+  * **At 100% Budget:** The platform does not go silent; it continues receiving alerts and collecting raw evidence, but **pauses expensive LLM reasoning and new sandbox creation** until human override.
+  * Automated TTL teardown is enforced on all sandboxes to prevent idle billing, and monitoring API egress queries are capped.
+* **Per-Incident Model Expenditure Freeze & Human Benchmark (Q2.16 & PRD § 1.6):**
+  * **Core Benchmark:** The platform **must take less time and cost less money than a human engineer** handling the same incident (supporting PRD measurable outcomes across Time, Cost, and Resources).
+  * **Per-Incident Complete Freeze:** If an incident hits the per-incident token/cost limit, the investigation **completely freezes**.
+  * **Human Authority:** The on-call engineer receives an immediate notification and decides whether to **keep it frozen** or **authorize an unfreeze/continuation**.
+  * Exact numerical cost baselines will be measured and established later based on target business metrics; rule-based alert pre-filtering drops sufficient noise to protect model budget (`[Provisional Assumption]`).
+* **Concurrent Incident Capacity & Alert Deduplication (Q2.17):**
+  * Sized for a baseline capacity of **3 concurrent active investigations** (`[Provisional Assumption]` that 3 slots satisfy MVP load without exceeding model rate limits).
+  * **Alert Grouping / Deduplication:** Multiple alerts triggered by the same deployment or time window are consolidated into a single incident to prevent model thrashing.
+  * **Overflow Handling:** Additional incidents enter a priority queue, and an immediate notification is sent to human engineers.
+* **Investigation Time Limits & Timeout Handover (Q2.18):**
+  * **Core Benchmark:** Investigation duration is bounded to **beat the human engineer baseline time** for incident diagnosis.
+  * **Staged Execution Limits:**
+    1. **Initial Evidence Digest:** Produced within **< 2 minutes** (aligned with PRD UC1 fast consolidated summary).
+    2. **Total Investigation Ceiling:** Capped at **15 minutes** (provisional, to be calibrated against human MTTR; `[Provisional Assumption]` that 15 minutes provides sufficient time for model inference and sandbox regression tests).
+  * **Graceful Timeout Handover:** If the timeout expires, the platform escalates to a human engineer with **all evidence gathered so far, unresolved hypotheses, and confidence level**.
 
 ```mermaid
 flowchart TD
-    Alert["Alert Ingested"] --> PreFilter{"Heuristic Pre-Filter<br/>(Noise Check)"}
-    PreFilter -- "Known Noise" --> Drop["Drop & Log Alert (Zero Model Cost)"]
-    PreFilter -- "Actionable" --> BudgetCheck{"Monthly Budget < 100%?"}
-    
-    BudgetCheck -- "Exhausted" --> FreezeMonth["Freeze AI Reasoning<br/>(Notify Lead, Collect Raw Logs Only)"]
-    BudgetCheck -- "Available" --> ModelCall["Invoke LLM Reasoning Core"]
-    
-    ModelCall --> TokenCheck{"Incident Spend < Cap?"}
-    TokenCheck -- "Within Cap" --> ContinueDiag["Continue Investigation & Sandbox"]
-    TokenCheck -- "Cap Exceeded" --> CompleteFreeze["Complete Incident Freeze<br/>(Halt Model Calls)"]
-    
-    CompleteFreeze --> HumanNotify["Notify On-Call Engineer:<br/>Spend Limit Reached"]
-    HumanNotify --> HumanDecide{"Engineer Decision"}
-    HumanDecide -- "Keep Frozen" --> HumanTakeover["Human Takes Over Manual Triage"]
-    HumanDecide -- "Authorize Unfreeze" --> ContinueDiag
-
-    style PreFilter fill:#fef9c3,stroke:#a16207,color:#000
-    style FreezeMonth fill:#fee2e2,stroke:#b91c1c,color:#000
-    style CompleteFreeze fill:#fee2e2,stroke:#b91c1c,color:#000
-    style ContinueDiag fill:#dcfce7,stroke:#15803d,color:#000
+    A["Alert Received"] --> B["Rule-Based Pre-Filter & Deduplication<br/>(Group by Deployment / Time Window)"]
+    B --> C{"Monthly Cap < 100%?"}
+    C -- "At 100%" --> D["Continue Alert Intake & Raw Evidence<br/>Pause LLM Reasoning & New Sandboxes"]
+    C -- "Below 100%" --> E{"Concurrency < 3?"}
+    E -- "At Capacity" --> F["Priority Queue + Notify Human Engineers"]
+    E -- "Slot Free" --> G["Run Investigation<br/>(Digest < 2m, Total Ceiling 15m)"]
+    G --> H{"Per-Incident Spend Limit Hit?"}
+    H -- "Yes" --> I["Complete Freeze + Notify On-Call<br/>(Keep Frozen or Unfreeze)"]
+    H -- "No" --> J{"15m Timeout Expired?"}
+    J -- "Yes" --> K["Handover: Partial Evidence, Hypotheses & Confidence"]
+    J -- "No" --> L["Complete Diagnosis & Sandbox Verification"]
+    style D fill:#fee2e2,stroke:#b91c1c,color:#000
+    style I fill:#fee2e2,stroke:#b91c1c,color:#000
+    style K fill:#fef3c7,stroke:#b45309,color:#000
+    style L fill:#dcfce7,stroke:#15803d,color:#000
 ```
 
 ---
 
 ## 2.5 Provider Assumptions
 
-*Answers: Q2.4, Q2.6, Q2.11, Q2.19, Q2.21*
+*Answers: Q2.4, Q2.5, Q2.6, Q2.11, Q2.19 · Aligns with PRD § 1.3–1.4 & Assumptions Carried Forward*
 
-### Boundaries & Constraints
-
-* **Foundation Model Provider via Swappable Connector (POC & Multi-Provider Strategy):**
-  * No custom model will be trained or fine-tuned. The platform integrates existing commercial or open-source foundation models.
-  * **POC Model Selection:** For the proof-of-concept (POC), the platform can utilize commercial API keys from **Anthropic Claude (e.g., Claude 3.5 Sonnet / 3.7 Sonnet) or OpenAI (e.g., GPT-4o / o-series)** rather than being locked to a single vendor or relying solely on open-weights models.
-  * The model reasoning core is accessed through an abstracted connector interface, ensuring the underlying provider can be swapped via simple configuration without modifying business logic.
-  * Domain adaptation is handled purely via Prompt Engineering and Retrieval-Augmented Generation (RAG).
-* **Model Provider Fault Tolerance & Multi-Tier Fallback Mechanism:**
-  * **Active Circuit Breaker & Fallback:** If the primary model API (Claude or OpenAI key) fails or encounters rate limits / outages:
-    1. Execute 3 retries with exponential backoff ($2\text{s}, 4\text{s}, 8\text{s}$).
-    2. If retries fail, trip the circuit breaker and seamlessly fail over to a configured secondary fallback provider (e.g., Anthropic Claude $\longleftrightarrow$ OpenAI GPT).
-    3. The platform is not restricted to open-weights models, though rented cloud open-weights instances can serve as an additional privacy-preserving fallback tier if required.
-  * **Never Fail Silently:** If all configured model providers are down or failover is exhausted, dispatch an urgent critical alert to responders stating automated reasoning is offline, while background telemetry ingestion continues uninterrupted.
-* **Monitoring Tool Provider Assumptions:**
-  * The monitoring provider supports webhook dispatch for alert notification and provides REST APIs for querying time-bounded logs and metrics.
-* **CI/CD & Git Provider Assumptions:**
-  * The Git provider supports fine-grained, repository-scoped read-only tokens and standard branch/PR creation APIs.
-* **Datastore Provider (PostgreSQL):**
-  * PostgreSQL is selected as the primary relational database for platform state, audit logs, and evidence links (raw logs remain upstream).
-  * Encapsulated behind a strict repository pattern to ensure future storage portability.
+* **Foundation Model Provider & Connector Abstraction (Q2.11):**
+  * **No custom model training or fine-tuning** in the MVP.
+  * Integrates an **existing general-purpose LLM via an abstracted, swappable connector**.
+  * Domain context is provided via **prompt engineering and RAG (runbooks and past incident context)** (`[Provisional Assumption]` that existing foundation models with RAG achieve acceptable diagnostic accuracy without custom weights).
+  * If target organization privacy policy forbids external LLM APIs, an existing **open-source model (e.g., Llama)** can be self-hosted on **rented cloud GPUs** (local self-hosted LLMs on private infrastructure remain out of scope per Q2.3).
+* **Model Provider Availability & Failover (Q2.19):**
+  * **Failover Sequence:** 3 bounded retries with exponential backoff $\rightarrow$ trip circuit breaker $\rightarrow$ seamlessly switch to an approved secondary model provider (e.g., **Anthropic $\longleftrightarrow$ OpenAI**; `[Provisional Assumption]` that secondary provider achieves compatible reasoning quality).
+  * **Never Fail Silently:** If all model providers fail, an urgent notification alerts human engineers that automated reasoning is unavailable.
+  * **Continuous Telemetry:** Raw log, metric, and deployment evidence collection continues running uninterrupted regardless of LLM status.
+* **Monitoring Provider Assumptions (Q2.4 & Q2.5):**
+  * Target team's monitoring tool provides webhook alert dispatch and sufficient read-only API access for bounded time-window queries (logs, metrics, traces) covering both root-cause diagnosis and post-fix baseline verification, within acceptable API rate/cost limits and retention policies (`[Provisional Assumption]`).
+  * Organization grants scoped read-only telemetry access via a dedicated service account (`[Provisional Assumption]`).
+* **CI/CD & Git Provider Assumptions (Q2.6):**
+  * Target automated CI/CD tool and Git repository (e.g., GitHub & GitHub Actions) provide deployment logs granular enough to isolate specific versions, commit diffs, config changes, and rollback targets, plus API support for sandbox branches and draft PRs (`[Provisional Assumption]`).
+* **Organizational Readiness Assumptions (Carried Forward from PRD):**
+  * A named point of contact (with backup/escalation) exists per service who can approve production changes (`[Provisional Assumption]`).
+  * Monitoring and logging exist for all target components, though completeness is not guaranteed (`[Provisional Assumption]`).
+  * Existing incident history is relevant to RAG/validation, though it may be incomplete or only partially cover new issue types (`[Provisional Assumption]`).
 
 ```mermaid
 flowchart TD
-    Req["LLM Request Initiated"] --> CallPrimary["Call Primary Model API<br/>(Claude or OpenAI Key)"]
-    CallPrimary --> SuccessPrimary{"Response OK?"}
-    
-    SuccessPrimary -- "Yes" --> Parse["Parse Reasoning & Continue"]
-    SuccessPrimary -- "No" --> Retry{"Retries < 3?"}
-    
-    Retry -- "Yes" --> Wait["Exponential Backoff (2s, 4s, 8s)"] --> CallPrimary
-    Retry -- "No" --> Trip["Trip Circuit Breaker"]
-    
-    Trip --> CallSecondary["Failover to Fallback Model API<br/>(OpenAI / Claude / Alternate)"]
-    CallSecondary --> SuccessSec{"Secondary OK?"}
-    
-    SuccessSec -- "Yes" --> Parse
-    SuccessSec -- "No" --> Fatal["Failover Exhausted"]
-    
-    Fatal --> AlertHuman["Dispatch Critical Notice:<br/>'AI Reasoning Offline'"]
-    Fatal --> RawMode["Maintain Raw Telemetry Ingestion Mode<br/>(Zero Model Dependency)"]
-
-    style CallPrimary fill:#eff6ff,stroke:#1d4ed8,color:#000
-    style CallSecondary fill:#fef3c7,stroke:#b45309,color:#000
-    style AlertHuman fill:#fee2e2,stroke:#b91c1c,color:#000
-    style RawMode fill:#f3f4f6,stroke:#374151,color:#000
+    Call["LLM Request via Abstracted Connector"] --> Pri["Primary Provider API<br/>(e.g. Anthropic / OpenAI)"]
+    Pri --> Ok1{"Success?"}
+    Ok1 -- "Yes" --> Done["Return Reasoning"]
+    Ok1 -- "No" --> Ret["Up to 3 Bounded Retries<br/>(Exponential Backoff)"]
+    Ret --> Ok2{"Retry Succeeded?"}
+    Ok2 -- "Yes" --> Done
+    Ok2 -- "No" --> CB["Trip Circuit Breaker"]
+    CB --> Sec["Switch to Secondary Provider<br/>(e.g. OpenAI / Anthropic)"]
+    Sec --> Ok3{"Secondary Succeeded?"}
+    Ok3 -- "Yes" --> Done
+    Ok3 -- "No" --> Fail["Urgent Alert to Human Engineers:<br/>Automated Reasoning Unavailable"]
+    Fail --> Raw["Continue Raw Log, Metric & Deploy Collection"]
 ```
 
 ---
 
 ## 2.6 Explicit Non-Goals
 
-*Answers: Q2.1, Q2.2, Q2.3, Q2.7, Q2.8, Q2.9, Q2.10, Q2.11, Q2.12, Q2.13, Q2.14*
+*Answers: Q2.1–Q2.14 · Aligns with PRD § 1.6–1.7*
 
-To protect the 6-month timeline and budget, the following capabilities are **explicitly out of scope** for the MVP:
-
-1. **No Shared-Cluster Multi-Tenancy:** The platform will not host multiple independent organizations or teams on shared database clusters or shared memory runtimes (Q2.1, Q2.13).
-2. **No Multi-Language Support:** The platform will not support non-Python programming languages (Java, .NET, Node.js, Go) or multi-language polyglot microservice architectures (Q2.2).
-3. **No On-Premise Private Datacenter Deployments:** The platform will not support bare-metal on-premise deployments or air-gapped datacenter networking (Q2.3).
-4. **No Autonomous Production Merges or Deployments:** The platform will never push directly to main branches, execute unsupervised production merges, or deploy to production without explicit human sign-off at the single approval gate (sandbox testing is autonomous, but production changes are strictly gated; deployment is performed by AI only after human approval) (Q2.14).
-5. **No Custom Model Training from Scratch:** The platform will not train foundational model weights or perform fine-tuning runs (Q2.11).
-6. **No Owned Physical GPU Infrastructure:** The platform will not purchase, house, or operate physical GPU server hardware (Q2.12).
-7. **No Kubernetes Platform Orchestration:** The platform will not be deployed on or managed by a Kubernetes cluster; it runs via Docker Compose on a single cloud VM (Q2.9).
-8. **No Distributed Microservices Architecture:** The platform core will not be split into independently deployed microservices; it runs as a Modular Monolith (Q2.10).
-9. **No Testing on Live Production Incidents:** Early MVP validation will not test automated diagnosis or fix execution against live, unmanaged production outages (Q2.7).
-10. **No Manual Deployment Triage:** Applications deployed via manual file transfers or untracked SSH commands without CI/CD commit correlation are excluded (Q2.6).
-11. **No Complex Multi-Quarter BI Dashboards:** Custom report generators, multi-tenant administrative portals, and executive analytics charting are excluded (Q2.8).
-
----
-
-## 2.7 Unresolved Dependencies & Decision Register
-
-*Answers: Q2.20, Q2.22, Q2.23*
-
-### The 5 Architecture-Invalidating Assumptions
-
-The architecture explicitly isolates foundational assumptions whose failure breaks the system from simple swappable implementation components:
-
-| Invalidation Risk | Critical Architectural Assumption | Failure Consequence | Early Validation Test (Day 1–30) |
-|---|---|---|---|
-| **1. Data Access** | Organization grants read-only API access to logs, metrics, deploy history, and code. | Automated diagnosis is completely impossible. | Query 1 real service's logs and commit history via test service account. |
-| **2. Sandbox Fidelity** | Ephemeral sandbox can reproduce the application runtime and config error. | Candidate fixes tested in sandbox prove nothing about production safety. | Replay 1 past configuration failure in container and verify error triggers. |
-| **3. Model Feasibility** | At least one model satisfies accuracy, cost ceiling, and privacy constraints together. | The platform cannot reason or violates enterprise data compliance. | Benchmark reference scenario prompt against candidate LLMs (Claude & OpenAI). |
-| **4. Human Responsiveness**| Human approvers respond to approval notifications within SLA. | Incidents stall indefinitely at the deployment approval gate. | Establish agreed responder escalation protocol and test notification delivery. |
-| **5. Rollback Safety** | The application supports metric baselining and automated clean rollback. | Automated recovery verification cannot be guaranteed. | Verify monitoring tool provides baseline historical queries and CI/CD supports rollbacks. |
-
-### Architecture Decision & Assumption Register
-
-| ID | Linked Question | Topic & Decision | Status | Owner | Validation Condition | Milestone Deadline |
-|---|---|---|---|---|---|---|
-| **ADR-01** | Q2.3, Q2.5, Q2.11 | **Data Privacy on Cloud LLMs:** Confirm whether target org permits sanitized logs/diffs to reach external cloud LLM APIs. | `Open` | *Security Lead* | Written approval from target org InfoSec / Legal team. | Sprint 2 (Day 14) |
-| **ADR-02** | Q2.2, Q2.6 | **Target App & Config Location:** Identify exact target Python version (e.g. 3.11) and where configs live (Git vs. AWS Secrets Manager). | `Provisional` | *Tech Lead* | Inspect target service repository and CI/CD workflow files. | Sprint 2 (Day 14) |
-| **ADR-03** | Q2.4 | **Monitoring Tool Credentials:** Obtain read-only API credentials and test webhook delivery for the target monitoring tool. | `Open` | *DevOps Engineer* | Execute 1 test metric query and receive 1 synthetic webhook. | Sprint 3 (Day 21) |
-| **ADR-04** | Q2.16, Q2.18 | **Human MTTR & Cost Baseline:** Measure target team's average manual triage time and engineer cost per incident. | `Provisional` | *Engineering Mgr* | Review past 10 incident postmortems for time-to-diagnosis data. | Sprint 4 (Day 28) |
-| **ADR-05** | Q2.19 | **LLM Provider & Fallback Strategy:** Select primary provider (Claude or OpenAI API key) and configure circuit-breaker fallback (OpenAI $\longleftrightarrow$ Claude, not limited to open-weights only). | `Provisional` | *AI Architect* | Benchmark primary and fallback models on synthetic reference scenario prompt. | Sprint 4 (Day 28) |
-| **ADR-06** | Q2.14 | **Sandbox Infrastructure Provisioning:** Confirm container runtime and automated test execution tooling for sandbox repairs. | `Provisional` | *Platform Engineer*| Run containerized automated test suite against faulty reference app. | Sprint 3 (Day 21) |
-| **ADR-07** | Q2.20, Q2.23 | **Decision Register Governance:** Designate named owner to maintain this register and review weekly. | `Open` | *Project Mgr* | Include 10-minute ADR review in weekly sprint planning syncs. | Sprint 1 (Day 7) |
+1. **No multi-organization or cross-team MVP deployment (Q2.1):** Multi-org and cross-team workflows are deferred post-MVP.
+2. **No cross-tenant data or RAG pooling (Q2.13):** Multi-tenancy is supported only with strict tenant isolation (`org_id` partitioning); pooled/shared data or RAG vector stores across organizations are prohibited.
+3. **No non-Python deterministic sandbox runners in initial reference build (Q2.2):** While the LLM can read and reason about any language, initial deterministic sandbox execution is scoped to Python (`3.11+`) and reference scenario configs (YAML, JSON, `.env`).
+4. **No private infrastructure or local self-hosted LLMs (Q2.3):** MVP is strictly cloud-hosted.
+5. **No replacing existing monitoring or integrating multiple monitoring tools (Q2.4):** Integrates read-only with one existing monitoring tool.
+6. **No manual deployments (Q2.6):** Only automated CI/CD deployments are in scope.
+7. **No live production incident testing in early MVP (Q2.7):** Development and validation use synthetic fixtures (Phase 1) and sanitized historical replays (Phase 2).
+8. **No mandatory CLI or complex analytics dashboards (Q2.8):** Core HTTP API + lightweight single-page Web UI; CLI is optional (`"may use"`).
+9. **No Kubernetes for hosting the platform (Q2.9):** Platform runs as Docker containers on a single cloud VM.
+10. **No distributed microservices for platform core (Q2.10):** Built as a modular monolith; only the test sandbox is isolated.
+11. **No custom model training or fine-tuning (Q2.11):** Uses existing foundation models with prompt engineering and RAG.
+12. **No owned physical GPU infrastructure (Q2.12):** Relies on pay-per-use APIs, with on-demand cloud GPU rental as the compliance stepping stone.
+13. **No autonomous production merges/deployments and no unverified closure (Q2.14 & PRD § 1.7):** AI never merges or deploys to production without human approval, and never treats its own claim alone as proof of resolution.
+14. **No full-depth coverage at every stage in the first build (PRD § 1.6–1.7):** MVP prioritizes a thin working slice across the full lifecycle over depth in any single stage.
 
 ---
 
-## 2.8 Traceability Matrix: Worksheet Questions to Artifact Sections
+## 2.7 Unresolved Dependencies, Assumptions & Decisions
 
-| Worksheet Question | Layer 2 Scope & Constraints Section | Primary Architectural Decision / Constraint |
-|---|---|---|
-| **Q2.1: Deployment Scope** | § 2.3 Deployment Boundaries | 1 organization, 1 engineering team, 1 target application. |
-| **Q2.2: Programming Languages** | § 2.2 Supported Application Types | Modern Python (3.11+) and standard config formats (YAML/JSON/.env). |
-| **Q2.3: Deployment Environments** | § 2.1 Supported Environments | Public cloud hosted; private datacenter hosting is out of scope. |
-| **Q2.4: Monitoring Integrations** | § 2.3 Deployment Boundaries & § 2.5 | 1 existing monitoring tool; dual use for intake & recovery verification. |
-| **Q2.5: Telemetry Access** | § 2.3 Deployment Boundaries | Dedicated read-only service account; PII/secrets sanitization. |
-| **Q2.6: Source & CI/CD Access** | § 2.2 & § 2.3 Deployment Boundaries | 1 Git repo & 1 CI/CD tool; read-only triage; manual deploys out of scope. |
-| **Q2.7: Incident Datasets** | § 2.6 Non-Goals & § 2.1 | Phase 1 synthetic fixtures; Phase 2 sanitized real incident replays. |
-| **Q2.8: User Interfaces** | § 2.3 Deployment Boundaries | Core HTTP API + single-page Web UI; CLI is optional convenience. |
-| **Q2.9: Kubernetes Scope** | § 2.1 Supported Environments | Kubernetes out of scope for platform hosting; Docker Compose on single VM. |
-| **Q2.10: Application Architecture**| § 2.2 Supported Application Types | Modular Monolith codebase; test sandbox is only isolated compute. |
-| **Q2.11: Custom AI Models** | § 2.5 Provider Assumptions & § 2.6 | No custom model training/fine-tuning; commercial/open foundation models via RAG/prompts. |
-| **Q2.12: GPU Infrastructure** | § 2.4 Budget Constraints & § 2.6 | Zero owned physical GPUs; pay-per-use APIs (Claude/OpenAI); rented cloud GPUs if needed. |
-| **Q2.13: Multi-Tenancy** | § 2.3 Deployment Boundaries & § 2.6 | Shared multi-tenancy out of scope; isolated multi-instance model. |
-| **Q2.14: Disposable Sandbox** | § 2.1 Supported Environments & § 2.3 | Ephemeral containers; zero prod route; autonomous sandbox test with single-gate deployment approval. |
-| **Q2.15: Spending Bounds** | § 2.4 Budget Constraints | Monthly budget cap; 30/50/80% alerts; freeze heavy compute at 100%. |
-| **Q2.16: Cost Per Incident** | § 2.4 Budget Constraints | Complete freeze at limit; human unfreeze authority; beats human benchmark. |
-| **Q2.17: Concurrent Incidents** | § 2.4 Budget Constraints | Baseline 3 concurrent incidents; storm alert deduplication & queueing. |
-| **Q2.18: Investigation Timeout** | § 2.4 Budget Constraints | Must beat human MTTR; <2 min digest, 15 min total limit; handover on timeout. |
-| **Q2.19: Provider Unavailability**| § 2.5 Provider Assumptions | 3 retries $\rightarrow$ circuit breaker $\rightarrow$ secondary fallback failover (Claude $\longleftrightarrow$ OpenAI); never fail silent. |
-| **Q2.20: Requirements vs Assumptions**| § 2.7 Unresolved Dependencies | Formal register; fixed = non-negotiable safety; assumptions = owned tests. |
-| **Q2.21: PostgreSQL Decision** | § 2.5 Provider Assumptions | PostgreSQL for relational platform state; abstracted behind repository. |
-| **Q2.22: Invalidation Risks** | § 2.7 Unresolved Dependencies | 5 core architecture-invalidating dependencies tracked & prioritized. |
-| **Q2.23: Decision Records (ADRs)**| § 2.7 Unresolved Dependencies | Lightweight ADR & Assumption Register in Git with explicit lifecycles. |
+*Answers: Q2.1–Q2.20 · Aligns with PRD § 1.6 Open Item & Assumptions Carried Forward*
+
+### Fixed Requirements vs. Provisional Assumptions Governance (Q2.20)
+
+A formal **Requirements & Assumptions Register** separates non-negotiable safety/compliance guardrails from working hypotheses:
+
+* **Fixed Requirements (Non-Negotiable Guardrails — Checked Continuously in CI Test Suites):**
+  * Human-in-the-loop approval gate before production deployment and code merge (reconciling Q2.20 summary phrasing *"gates for fix and deploy"* with Q2.14 and PRD § 1.5: fix testing in the sandbox is autonomous; production deployment and merge are strictly human-gated).
+  * Isolated ephemeral sandboxes (zero production network route, zero production credentials, synthetic/sanitized data).
+  * Read-only telemetry and source investigation (writes limited strictly to sandbox branches / draft PRs).
+  * Automated rollback readiness and independent recovery verification against an agreed baseline (PRD § 1.5).
+  * PII/secrets sanitization prior to LLM processing and audit logging of telemetry queries (Q2.5).
+* **Provisional Assumptions (Working Hypotheses):**
+  * Operational and technical assumptions (e.g., Python `3.11+`, 3 concurrent incidents, 15-minute ceiling). Each must carry an assigned owner, a concrete validation condition, and a milestone deadline before production release.
+
+### Open Unknowns & Provisional Assumptions Register (Layer 2 Conversation Log)
+
+All 20 entries below come directly from the Layer 2 Conversation Log (`Open Unknowns & Owner` column). Because the log currently records owners as `*Unassigned*`, assigning named owners and milestone dates before production release remains an open action.
+
+| Question | Open Unknown | Provisional Assumption | Status | Owner | Validation Condition | Milestone Deadline |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Q2.1** | Cross-org requirement variance. | Clean configuration avoids rewrites when expanding past 1 org / 1 team / 1 app. | `Provisional` | *Unassigned* | Review configuration isolation against multi-team requirements prior to post-MVP expansion. | *TBD — before production release* |
+| **Q2.2** | Exact Python version of target app. | Decoupled execution runners make adding languages incremental. | `Provisional` | *Unassigned* | Inspect target application repository and confirm Python version family and runner isolation. | *TBD — before production release* |
+| **Q2.3** | Customer policy on sending logs/code to cloud LLMs. | Decoupled hosting & LLM provider abstraction allows private migration later. | `Provisional` | *Unassigned* | Obtain target organization policy decision on cloud LLM data transmission and verify connector swap. | *TBD — before production release* |
+| **Q2.4** | Target team's exact monitoring tool, API rate/cost limits, retention policy. | Target monitoring tool provides sufficient read-only API access for diagnosis & baseline verification. | `Provisional` | *Unassigned* | Confirm target monitoring tool API capabilities, rate limits, and retention via read-only test queries. | *TBD — before production release* |
+| **Q2.5** | IAM approval timeline; sensitive data in logs. | Organization grants scoped read-only telemetry access. | `Provisional` | *Unassigned* | Complete IAM approval for dedicated read-only service account and validate PII/secrets sanitization on sample logs. | *TBD — before production release* |
+| **Q2.6** | Where target app configs/secrets are hosted (Git vs. env vars/secret manager). | Target team's deployment logs are granular enough to isolate specific versions and changes. | `Provisional` | *Unassigned* | Inspect target CI/CD logs and config storage to verify version, diff, and rollback correlation. | *TBD — before production release* |
+| **Q2.7** | Availability of historical sanitized incident logs from target team. | Synthetic fixtures accurately simulate real noise, partial logs, and metric baselines. | `Provisional` | *Unassigned* | Compare synthetic fixture runs against available sanitized historical incident replays. | *TBD — before production release* |
+| **Q2.8** | UI development bandwidth in team. | Stakeholders will accept a clean operational single-page UI over complex analytics. | `Provisional` | *Unassigned* | Confirm UI scope (or fallback ladder step) with stakeholders and engineering team capacity. | *TBD — before production release* |
+| **Q2.9** | Whether target application runs on Kubernetes. | Single VM container setup handles MVP incident volume. | `Provisional` | *Unassigned* | Confirm target app hosting and benchmark single-VM Docker container setup under MVP load. | *TBD — before production release* |
+| **Q2.10** | Long-term platform roadmap and component scaling variance. | Clean internal module interfaces enable seamless future service extraction. | `Provisional` | *Unassigned* | Review internal module boundaries (detection, triage, fix, approval, audit) for coupling. | *TBD — before production release* |
+| **Q2.11** | Target org's data privacy mandate regarding external LLM APIs. | Existing foundation models with RAG achieve acceptable diagnostic accuracy without custom weights. | `Provisional` | *Unassigned* | Confirm org privacy mandate and benchmark foundation model + RAG accuracy on reference scenario fixtures. | *TBD — before production release* |
+| **Q2.12** | Target org's data compliance constraints regarding cloud APIs. | Pay-per-use API costs remain negligible during 6-month single-app testing. | `Provisional` | *Unassigned* | Verify compliance rules and track projected token/API spend during testing against budget cap. | *TBD — before production release* |
+| **Q2.13** | Long-term SaaS tenancy model (dedicated VPCs vs. logical row-level multi-tenancy). | Single-tenant deployments eliminate cross-tenant data leakage risks. | `Provisional` | *Unassigned* | Verify isolated per-instance deployment, `org_id` tagging, and non-pooled RAG stores. | *TBD — before production release* |
+| **Q2.14** | Availability of representative staging/sandbox environments in the target team. | Ephemeral Docker sandbox accurately mirrors target production runtime. | `Provisional` | *Unassigned* | Reproduce reference scenario HTTP 500 config bug inside an ephemeral Docker sandbox container. | *TBD — before production release* |
+| **Q2.15** | Exact dollar budget allocation per component. | Component cost estimates accurately reflect real usage patterns. | `Provisional` | *Unassigned* | Set monthly cap values with management and validate 30/50/80/100% alert/pause behavior. | *TBD — before production release* |
+| **Q2.16** | Target team's baseline cost per incident (engineer hourly rate $\times$ MTTR). | Rule-based alert pre-filtering drops sufficient noise to protect model budget. | `Provisional` | *Unassigned* | Measure target team baseline incident cost and validate noise-filtering rate on sample alerts. | *TBD — before production release* |
+| **Q2.17** | Historical peak concurrent incident frequency of target application. | 3 concurrent incident slots satisfy MVP load without exceeding model rate limits. | `Provisional` | *Unassigned* | Review target app's historical concurrent incident frequency and test deduplication/overflow queueing. | *TBD — before production release* |
+| **Q2.18** | Historical human baseline time across incident types in target team. | 15 minutes provides sufficient time for model inference and sandbox regression tests. | `Provisional` | *Unassigned* | Measure target team's historical human diagnosis time and benchmark end-to-end investigation duration. | *TBD — before production release* |
+| **Q2.19** | Pre-approved secondary model provider and API credential provisioning. | Secondary provider achieves compatible reasoning quality on diagnostic prompts. | `Provisional` | *Unassigned* | Provision secondary provider credentials and pass diagnostic prompt parity + failover testing. | *TBD — before production release* |
+| **Q2.20** | Formal stakeholder sign-off date for initial PRD fixed requirements. | Explicit tracking prevents unvalidated assumptions from masquerading as system constraints. | `Provisional` | *Unassigned* | Set formal PRD fixed-requirement sign-off date and maintain this register with named owners. | *TBD — before production release* |
+
+### Additional Assumptions & Open Items Carried Forward from PRD (Artifact 1)
+
+| Source in PRD | Open Item / Assumption | Status | Owner | Validation Condition |
+| :--- | :--- | :--- | :--- | :--- |
+| **PRD § 1.6** | Exact initial estimate numbers and management's bar for "worth investing in" (ROI / Time / Cost / Resources). | `Open` | *Unassigned* | Align with engineering management on baseline metrics and investment threshold. |
+| **PRD Assumptions** | Existing incident history is relevant but may be incomplete or only partially cover "new" issue types. | `Provisional` | *Unassigned* | Check completeness/quality of historical data once a real data source is available. |
+| **PRD Assumptions** | A named point of contact exists per application/service who can approve production changes. | `Provisional` | *Unassigned* | Confirm org chart / on-call tooling for the target organization. |
+| **PRD Assumptions** | The team has the technical capability to deliver the MVP within the 6-month/budget window. | `Provisional` | *Unassigned* | Revisit once scope and technical design are evaluated against team capacity. |
+| **PRD Assumptions** | Monitoring and logging exist for all components, though completeness is not guaranteed. | `Provisional` | *Unassigned* | Confirm telemetry coverage across target application components. |
+
+### Where Claude, ChatGPT, and Team Input Differed (and Resolutions)
+
+1. **Q2.3 — Cloud vs. Private Infrastructure:** Claude recommended picking **Cloud only** for speed and demo readiness; ChatGPT recommended picking **one** based on the customer. **Resolution:** Selected a **Cloud-hosted MVP** monitoring one cloud-hosted Python app, placing private infrastructure and local self-hosted LLMs out of scope while keeping hosting and LLM abstractions decoupled.
+2. **Q2.8 — User Interfaces & CLI Role:** Both agents recommended Backend + HTTP API first with a simple single-page dashboard; Claude flagged that the dashboard must host approval gates and added a fallback ladder (`Web UI -> Minimal static status viewer -> API-only`); **User Edit** established that the **CLI is an optional `"may use"`** convenience for engineers rather than a required deliverable.
+3. **Q2.11 & Q2.12 — Model Hosting & GPU Path:** Claude differentiated custom training vs. fine-tuning vs. self-hosting an open-source model, and introduced **renting cloud GPUs on-demand** as the stepping stone before purchasing physical hardware if compliance forbids external APIs. **Resolution:** Adopted pay-per-use external LLM APIs with RAG first, rented cloud GPUs for open-weights models only if required by compliance, and zero owned physical GPUs.
+4. **Q2.13 — Multi-Tenancy vs. Multi-Instance:** **User Clarity** distinguished **multi-instance (isolated servers)** from shared-cluster multi-tenancy; combined with Claude's `org_id` tagging recommendation, the team mandated strict single-tenant multi-instance isolation with zero pooling of data or RAG vector stores.
+5. **Q2.14 / Q2.1 / Q2.20 — Approval Gate Consistency:** Claude flagged PRD gate/state inconsistencies in Q2.1 and explicitly tied the disposable sandbox in Q2.14 to the **single deployment approval gate** (autonomous sandbox testing $\rightarrow$ human deployment approval $\rightarrow$ canary rollout $\rightarrow$ automated rollback). Q2.20's summary phrase (*"gates for fix and deploy"*) is reconciled to match this model: autonomous sandbox fix testing, single human gate before production deploy/merge.
+6. **Q2.16 & Q2.18 — Time & Cost Benchmarks:** **User Input** anchored both model expenditure and investigation duration directly to **beating the human engineer baseline on time and cost**, added a **complete freeze** on per-incident spend with **on-call engineer unfreeze authority**, and deferred exact numerical cost margins until target business metrics are measured.
+
+---
+
+## 2.8 Traceability Matrix (Layer 2 Conversation Log $\rightarrow$ Artifact 2)
+
+| Question | Layer 2 Log Artifact Section | Artifact 2 Section(s) | Approved Decision Summary |
+| :--- | :--- | :--- | :--- |
+| **Q2.1** | § 2.1 Deployment Scope | § 2.3, § 2.6, § 2.7 | 1 org, 1 engineering team, 1 target application; multi-org & cross-team deferred post-MVP. |
+| **Q2.2** | § 2.2 Programming Languages | § 2.2, § 2.6, § 2.7 | Any language for LLM reasoning; initial deterministic sandbox/test runners scoped to Python (`3.11+`) + YAML/JSON/`.env`. |
+| **Q2.3** | § 2.3 Deployment Environments | § 2.1, § 2.6, § 2.7 | Cloud-hosted MVP only; private infrastructure & local self-hosted LLMs out of scope. |
+| **Q2.4** | § 2.4 Monitoring Integrations | § 2.3, § 2.5, § 2.6, § 2.7 | 1 existing monitoring tool (read-only, does not replace monitoring); dual use for diagnosis & baseline verification. |
+| **Q2.5** | § 2.5 Telemetry & Data Access | § 2.3, § 2.5, § 2.7 | Dedicated read-only service account; least-privilege scoping; PII/secrets sanitized; all queries audit-logged. |
+| **Q2.6** | § 2.6 CI/CD & Code Repository Access | § 2.2, § 2.3, § 2.5, § 2.6, § 2.7 | 1 automated CI/CD tool & 1 Git repo; read-only triage; manual deploys out of scope; writes limited to draft PRs / sandbox branches. |
+| **Q2.7** | § 2.7 Testing & Incident Datasets | § 2.1, § 2.6, § 2.7 | Phase 1 synthetic fixtures; Phase 2 sanitized historical replays; live production testing out of scope for early MVP. |
+| **Q2.8** | § 2.8 User Interfaces & Approval Gate UX | § 2.3, § 2.6, § 2.7 | Core HTTP API + lightweight single-page Web UI (with fallback ladder); CLI optional (`"may use"`). |
+| **Q2.9** | § 2.9 Platform Infrastructure & Containerization | § 2.1, § 2.6, § 2.7 | Kubernetes strictly out of scope for platform hosting; Docker containers on single cloud VM + revisit triggers. |
+| **Q2.10** | § 2.10 Application Architecture | § 2.2, § 2.6, § 2.7 | Modular monolith (detection, triage, fix, approval, audit); test sandbox is only separate isolated environment. |
+| **Q2.11** | § 2.11 AI Model Architecture & Sourcing | § 2.5, § 2.6, § 2.7 | No custom training/fine-tuning; swappable LLM connector + prompt engineering/RAG; open-weights fallback if privacy requires. |
+| **Q2.12** | § 2.12 Hardware & Compute Infrastructure | § 2.4, § 2.6, § 2.7 | Zero owned GPUs; pay-per-use APIs first; rent cloud GPUs on-demand before purchasing physical hardware. |
+| **Q2.13** | § 2.13 Tenancy & Enterprise Isolation | § 2.3, § 2.6, § 2.7 | Multi-tenant with strict tenant isolation (`org_id` tagging); never pool data or RAG vector stores across organizations. |
+| **Q2.14** | § 2.14 Sandbox Execution & Safety Guardrails | § 2.1, § 2.3, § 2.6, § 2.7 | Ephemeral isolated sandbox (zero prod route/creds); autonomous sandbox test $\rightarrow$ human deploy approval $\rightarrow$ canary + rollback. |
+| **Q2.15** | § 2.15 Infrastructure Cost Guardrails | § 2.4, § 2.7 | Monthly spending cap with 30/50/80% alerts; pause LLM/sandbox at 100% while keeping alert intake alive; sandbox TTL + capped egress. |
+| **Q2.16** | § 2.16 Incident Expenditure Limits | § 2.4, § 2.7 | Must beat human engineer on time & cost; complete freeze at per-incident limit with on-call unfreeze authority. |
+| **Q2.17** | § 2.17 Concurrency & Alert Storm Management | § 2.4, § 2.7 | Baseline 3 concurrent active investigations; deploy/time-window deduplication; overflow priority queue + human notification. |
+| **Q2.18** | § 2.18 Investigation Timeouts & Human Escalation | § 2.4, § 2.7 | Must beat human baseline time; `< 2 min` digest, `15 min` total ceiling (provisional); graceful handover with evidence, hypotheses, confidence. |
+| **Q2.19** | § 2.19 Provider Redundancy & Fault Tolerance | § 2.5, § 2.7 | 3 bounded retries with exponential backoff $\rightarrow$ circuit breaker $\rightarrow$ secondary provider failover; never fail silent; continuous telemetry. |
+| **Q2.20** | § 2.20 Requirements & Assumptions Governance | § 2.7 | Formal register distinguishing CI-checked fixed guardrails from owned, testable provisional assumptions with deadlines. |
+
+---
+
+## Status & Open Sign-Off Actions
+
+* **Completed:** All 7 required Scope & Constraints sections (`2.1`–`2.7`), all 20 Layer 2 Conversation Log questions (`Q2.1`–`Q2.20`), PRD alignment, and agent/user disagreement resolutions are documented.
+* **Outstanding before final team sign-off:**
+  * [ ] Assign named owners and milestone deadlines to all `*Unassigned*` provisional assumptions in `§ 2.7` (and update `Owner` in the Layer 2 Conversation Log).
+  * [ ] Get team sign-off on Artifact 2.
+
+**Reviewed by:** _____________________ **Date:** _____________________
