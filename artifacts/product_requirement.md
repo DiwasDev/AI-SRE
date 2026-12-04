@@ -1,12 +1,14 @@
 # AI SRE Platform — Artifact 1: Product Requirements Document
 
-**Layer 1 — Problem Discovery** · Built from: None · *Draft compiled from team discussion and Claude/ChatGPT review — pending team sign-off*
+**Layer 1 — Problem Discovery** · Built from: None · *Updated with team decisions, Claude/ChatGPT review, and approved workflow changes*
+
+> **Layer Focus:** People, behaviour, and outcomes. No technologies, frameworks, databases, models, or vendors are specified here.
 
 ---
 
-## Reference scenario
+## Reference Scenario
 
-This scenario anchors every section below, and every later artifact in the worksheet must stay consistent with it:
+Every section in this document—and every subsequent artifact—is anchored to this scenario:
 
 1. An organization operates a Python web application.
 2. An engineer deploys a new version.
@@ -16,34 +18,34 @@ This scenario anchors every section below, and every later artifact in the works
 
 ```mermaid
 flowchart LR
-    A["Python web app in production"] --> B["Engineer deploys new version"]
-    B --> C["Deploy changes a configuration value"]
-    C --> D["App starts returning HTTP 500 errors"]
-    D --> E["Monitoring system detects the incident"]
+    A["Python web app<br/>in production"] --> B["Engineer deploys<br/>new version"]
+    B --> C["Deploy changes<br/>configuration value"]
+    C --> D["App returns<br/>HTTP 500 errors"]
+    D --> E["Monitoring detects<br/>incident"]
     style E fill:#fde68a,stroke:#b45309,color:#000
 ```
 
 ---
 
-## 1.1 Problem statement
+## 1. Problem Statement
 
-*Answers: Q1.1, Q1.3, Q1.6, Q1.7, Q1.8*
+*Addresses: Q1.1, Q1.3, Q1.6, Q1.7, Q1.8*
 
-Engineers responding to production incidents spend most of their time on manual, repetitive investigation rather than on the judgment calls that actually need a human. Three things make this worse:
+Engineers responding to production incidents spend most of their time manually gathering evidence, assessing impact and load, forming hypotheses, diagnosing, and trial-patching—rather than making the high-judgment decisions that require human expertise. Three compounding issues drive this:
 
-1. **Not every alert is a real problem.** Teams currently decide what's worth solving by experience and gut feel, often with no written criteria. The first step toward a solution is simply being able to measure what share of incoming alerts clear a real bar for action, rather than treating every alert as equally urgent.
-2. **Information needed to diagnose an incident is scattered** across logs, metrics, deployment history, and multiple dependent services. Gathering it is slow, and the team usually doesn't know in advance which piece of scattered information will turn out to be decisive.
-3. **Familiar-looking failures can have new causes.** A standard runbook can be applied with confidence when a failure looks like one seen before, but similar symptoms don't guarantee the same root cause, so judgment must be applied wherever the cost of being wrong is high, not only when a failure looks unfamiliar. A wrong diagnosis leads to a fix that doesn't resolve anything, can introduce a new problem, and extends the outage while business impact and pressure on the team keep growing.
+1. **Alert quality is unmeasured.** Teams decide which alerts are worth solving by gut feel, often without written criteria. Measuring what share of incoming alerts clear a real bar for action is the first step toward separating real incidents from noise.
+2. **Diagnostic evidence is scattered.** Information needed to identify root cause—logs, metrics, deployment history, and connected or dependent services—lives across separate systems. Gathering it and assessing impact/load manually is slow.
+3. **Familiar symptoms can mask new causes.** Similar symptoms do not guarantee the same root cause. An incorrect diagnosis leads to an unnecessary fix that resolves nothing, can introduce a new failure, and prolongs the outage while business impact, user frustration, and 2 AM team burnout grow.
 
-> The underlying problem is not "we need an AI that explains errors" — it's that the full loop from detecting a real incident to a verified recovery is manual, slow, and depends on scattered information and individual judgment that isn't written down anywhere.
+> **Core problem:** The end-to-end loop from incident detection to verified recovery—evidence gathering, impact/load assessment, diagnosis, and trial patching—is manual, slow, and error-prone. We are building an **autonomous incident-response agent** (not a Q&A assistant) operating inside explicit human-approved boundaries for production changes.
 
 ```mermaid
 flowchart TD
-    P["Core problem: detect-to-verified-recovery loop is manual, slow, judgment-dependent"]
-    P --> P1["1. Alert quality unmeasured<br/>decided by gut feel, no written criteria"]
-    P --> P2["2. Scattered evidence<br/>logs, metrics, deploys, dependent services"]
-    P --> P3["3. Familiar symptoms, new causes<br/>wrong diagnosis extends the outage"]
-    P1 --> I["Impact: longer outages, growing business impact, rising team pressure"]
+    P["Core Problem: Detect-to-Verified-Recovery Loop Is Manual, Slow & Error-Prone"]
+    P --> P1["1. Unmeasured alert quality<br/>Triaged by gut feel, no written criteria"]
+    P --> P2["2. Scattered evidence & manual load assessment<br/>Logs, metrics, deploys, dependent services"]
+    P --> P3["3. Familiar symptoms, new causes<br/>Trial-and-error fixes extend outage & risk"]
+    P1 --> I["Outcome: Prolonged downtime, business loss, 2 AM team burnout"]
     P2 --> I
     P3 --> I
     style P fill:#fecaca,stroke:#b91c1c,color:#000
@@ -52,434 +54,291 @@ flowchart TD
 
 ---
 
-## 1.2 Target users
+## 2. Target Users
 
-*Answers: Q1.2, Q1.4, Q1.15*
+*Addresses: Q1.2, Q1.4, Q1.15*
 
-| User | Role in the incident lifecycle |
+| User Role | Responsibility in the Incident Lifecycle |
 |---|---|
-| **On-call / on-duty engineers** | Receive the alert first; expected to triage it, gather evidence, and either resolve it or route it. |
-| **Service/application owners and team leads** | The actual point of contact for a given service; assign the specific person who will work a given incident. |
-| **Engineering management and stakeholders** | Authorize risk above a certain threshold; ultimately decide whether the platform is worth the investment. |
+| **Designated Engineers (Standard Approvers)** | Review the post-sandbox report (**Approve / Revise / Reject**) for lower-risk, reversible changes, or execute fixes manually in Assisted Mode. No step-by-step babysitting required. |
+| **Senior Engineers / Named Risk-Owners** | Approve irreversible or higher-risk changes (based on risk, test coverage, and reversibility) and handle timeout escalations. |
+| **Engineering Management & Stakeholders** | Authorize elevated risk thresholds and evaluate whether measurable outcomes justify continued investment. |
 
-A recurring theme across target users is **trust**: engineers do not currently trust an AI system with production incidents by default. They would need:
+### Trust Requirements for Adoption
 
-- **Visible evidence** — a track record of past decisions and outcomes, with sources
-- **Explicit controls** — no unsupervised production changes
-- **Guarantees** — rollback is always possible
+Engineers do not trust an automated agent with production incidents by default. Adoption requires three non-negotiable guarantees:
 
-See 1.4 and 1.5.
+- **Visible evidence:** A clear track record of past decisions and outcomes, backed by cited sources.
+- **Explicit controls:** No unsupervised production changes; human approval gates every production deployment after sandbox validation succeeds.
+- **Reversibility guarantees:** Automatic rollback on post-deployment metric decay, with a rollback path required for every change.
 
 ```mermaid
-flowchart TD
+flowchart LR
     subgraph Users
-        U1["On-call engineer<br/>triage, evidence, resolve or route"]
-        U2["Service owner / team lead<br/>assigns the responder"]
-        U3["Engineering management<br/>authorizes higher risk, funds platform"]
+        U1["Designated Engineer<br/>Post-sandbox review (lower-risk) / Assisted Mode"]
+        U2["Senior Engineer / Risk-Owner<br/>Irreversible or high-risk approval & escalation"]
+        U3["Management / Stakeholders<br/>Risk thresholds & ROI evaluation"]
     end
-    subgraph Trust requirements
-        T1["Visible evidence<br/>track record with sources"]
-        T2["Explicit controls<br/>no unsupervised prod changes"]
-        T3["Guarantees<br/>rollback always possible"]
+    subgraph Trust["Trust Guarantees"]
+        T1["Visible evidence & sources"]
+        T2["Explicit post-sandbox human gate"]
+        T3["Auto-rollback on decay"]
     end
     U1 --> T1
     U2 --> T2
     U3 --> T3
-    T1 --> PL["Platform adoption"]
-    T2 --> PL
-    T3 --> PL
+    T1 --> A["Agent Adoption"]
+    T2 --> A
+    T3 --> A
 ```
 
 ---
 
-## 1.3 User journey
+## 3. User Journey
 
-*Answers: Q1.4, Q1.5, Q1.6, Q1.7, Q1.20, Q1.21, Q1.22*
+*Addresses: Q1.4, Q1.5, Q1.6, Q1.7, Q1.20, Q1.21, Q1.22*
 
-### Today's manual journey
+### Current Manual Journey
 
-1. An alert fires; the engineer acknowledges it.
-2. They work out which service is affected and who owns it.
-3. They check recent changes (deployments, config) against the timing of the incident.
-4. They review logs, metrics, and connected/dependent services.
-5. They form a hypothesis about the cause and test it.
-6. They keep stakeholders informed throughout.
+1. Alert fires; engineer acknowledges it.
+2. Engineer determines which service is affected and who owns it.
+3. Engineer correlates recent deployments and configuration changes with incident timing.
+4. Engineer reviews logs, metrics, and dependent services and assesses load/impact.
+5. Engineer forms and tests a hypothesis via trial-and-error patching.
+6. Engineer communicates status to stakeholders throughout.
 
-Most of this time is spent **searching and coordinating, not reasoning** — which is exactly the part the platform should take over.
+Most of this effort is **searching, load/impact assessment, and coordinating rather than reasoning**—the repetitive work the agent takes over.
 
-```mermaid
-flowchart LR
-    M1["1. Alert fires,<br/>engineer acks"] --> M2["2. Find affected<br/>service and owner"]
-    M2 --> M3["3. Check recent<br/>deploys and config"]
-    M3 --> M4["4. Review logs, metrics,<br/>dependent services"]
-    M4 --> M5["5. Form and test<br/>hypothesis"]
-    M5 --> M6["6. Keep stakeholders<br/>informed"]
-    style M2 fill:#fecaca,stroke:#b91c1c,color:#000
-    style M3 fill:#fecaca,stroke:#b91c1c,color:#000
-    style M4 fill:#fecaca,stroke:#b91c1c,color:#000
-    style M6 fill:#fecaca,stroke:#b91c1c,color:#000
-```
+### Target End-to-End Journey (Reference Scenario)
 
-*Red steps = mostly searching and coordinating, the part the platform should take over.*
-
-### Target journey (reference scenario, end to end)
-
-1. Monitoring detects the HTTP 500s following the config-changing deploy.
-2. The platform notifies the responsible team (and whoever made the deploy, and relevant management) and auto-assigns an available owner; if no one responds within a set time, it escalates to the next level.
-3. The platform automatically retrieves logs and metrics for the incident window.
-4. It classifies and investigates the evidence and proposes a diagnosis (e.g., "this config value changed at the same time the errors started").
-5. The platform proposes a fix and automatically tests it in an isolated sandbox environment (no human approval required to test in sandbox).
-6. Once sandbox validation succeeds, the platform presents the diagnosis, proposed fix, and sandbox test results to the human and requests approval for production deployment.
-7. Upon human approval, the AI platform executes the deployment to production (with rollback ready).
-8. The platform verifies recovery against an agreed baseline, not just the absence of the original symptom, and closes the incident.
+1. **Detect:** Monitoring detects HTTP 500 errors following the config-changing deployment and alerts the agent.
+2. **Deduplicate & Parallel Notify:** Agent checks whether an active incident already matches the same service and symptom. If duplicate, it links the alert to the existing incident and stops; if new, it opens an incident and **immediately notifies the responsible human team in parallel** with investigation (on every declared incident, including security/compliance alerts, so humans are never unaware).
+3. **Investigate (Read-Only):** Agent collects bounded, read-only evidence (logs, metrics, recent deploy/sanitized non-secret config changes, impact/load assessment—strictly excluding confidential/secret files), emits an early summary, and separates **correlating evidence** from proven causation (never prescribing scaling or fixes from correlation alone until alternatives are ruled out). If monitoring is unavailable and fallback clues are inconclusive, it alerts the human immediately and waits/polls until monitoring recovers while the incident remains open (`WaitingForProvider`).
+4. **Propose Diagnosis & Sandbox Test:** Agent proposes a diagnosis and fix, applies the fix in an isolated sandbox, verifies the initial error is gone, and runs test suites. On sandbox failure, it refines the fix (up to a bounded limit before escalating).
+5. **Human Approval Gate (Zero Babysitting):** Once sandbox validation passes, the agent delivers a consolidated report (evidence, diagnosis, proposed fix, sandbox results) to the appropriate human approver—scaled by risk, coverage, and reversibility. The human chooses **Approve**, **Revise** (with feedback), or **Reject** (human takes over).
+6. **Gradual Rollout & Decay Watch:** Upon approval, the agent performs a gradual production rollout (where supported) with rollback ready. If metrics decay during the observation window, the agent **automatically rolls back**, notifies the human, and returns to investigation.
+7. **Verify & Close:** If the agreed baseline holds for the full observation window with no new errors, the agent closes the incident.
+8. **Full Audit Log:** Every retrieval, source, decision, sandbox result, approval, and rollout outcome is logged throughout the lifecycle.
 
 ```mermaid
 flowchart TD
-    S1["1. Monitoring detects HTTP 500s<br/>after config-changing deploy"]
-    S2["2. Notify team, deployer, management<br/>auto-assign owner"]
-    ESC{"Response within<br/>set time?"}
-    ESC2["Escalate to next level"]
-    S3["3. Auto-retrieve logs and metrics<br/>for incident window"]
-    S4["4. Classify, investigate,<br/>propose diagnosis"]
-    S5["5. Propose fix"]
-    S6["6. Test fix in sandbox<br/>(autonomous, isolated)"]
-    SBT{"Sandbox tests pass?"}
-    H1{{"HUMAN: approve production deployment?<br/>(reviews diagnosis & sandbox results)"}}
-    S7["7. Deploy to production (by AI)"]
-    S8["8. Verify recovery against<br/>agreed baseline, held for agreed period"]
-    OK{"Baseline met and<br/>independently verified?"}
-    CLOSE(["Incident closed"])
+    D["1. Detect alert"] --> DUP{"2. Duplicate of<br/>active incident?"}
+    DUP -- Yes --> LINK["Link to existing incident & stop"]
+    DUP -- No --> INV["3. Investigate (read-only)<br/>logs, metrics, deploys, impact"]
+    INV --> EVID{"Enough evidence?"}
+    EVID -- No --> ASK["Report gaps & ask human"]
+    EVID -- Yes --> DIAG["4. Propose diagnosis & fix"]
+    DIAG --> SB["Apply & run test suites<br/>in isolated sandbox"]
+    SB --> SBP{"Sandbox passed?"}
+    SBP -- No --> DIAG
+    SBP -- Yes --> HUM{{"5. Human reviews report:<br/>Approve / Revise / Reject"}}
+    HUM -- Revise --> DIAG
+    HUM -- Reject --> MAN["Hand over to human"]
+    HUM -- Approve --> DEP["6. Gradual production rollout<br/>(rollback ready)"]
+    DEP --> MON{"7. Baseline held<br/>for agreed window?"}
+    MON -- "Decay detected" --> RB["Auto-rollback & notify human"] --> INV
+    MON -- "Healthy & held" --> CLOSE(["Close incident + full audit log"])
 
-    S1 --> S2 --> ESC
-    ESC -- No --> ESC2 --> ESC
-    ESC -- Yes --> S3 --> S4 --> S5 --> S6 --> SBT
-    SBT -- No --> S4
-    SBT -- Yes --> H1
-    H1 -- Rejected --> S5
-    H1 -- Approved --> S7 --> S8 --> OK
-    OK -- No --> S4
-    OK -- Yes --> CLOSE
-
-    style H1 fill:#fde68a,stroke:#b45309,color:#000
+    style HUM fill:#fde68a,stroke:#b45309,color:#000
+    style RB fill:#fecaca,stroke:#b91c1c,color:#000
     style CLOSE fill:#bbf7d0,stroke:#15803d,color:#000
 ```
 
-### Sequence view of the reference scenario
+### Sequence View (Reference Scenario)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Dev as Engineer (deployer)
-    participant App as Python web app
+    actor Dev as Deployer
+    participant App as Python Web App
     participant Mon as Monitoring
-    participant AI as AI SRE Platform
-    actor Own as On-duty owner
-    participant SB as Sandbox
+    participant Ag as AI SRE Agent
+    participant SB as Isolated Sandbox
+    actor Hum as Human Approver
     participant Prod as Production
 
-    Dev->>App: Deploy new version (config value changed)
+    Dev->>App: Deploy new version (config changed)
     App-->>Mon: HTTP 500 errors
-    Mon->>AI: Alert: incident detected
-    AI->>Own: Notify and auto-assign (escalate if no response)
-    AI->>App: Retrieve logs and metrics for incident window
-    AI->>AI: Classify evidence, propose diagnosis
-    AI->>SB: Propose and test fix in sandbox (autonomous)
-    SB-->>AI: Sandbox test results (passed)
-    AI->>Own: Present diagnosis, fix & sandbox results; request deploy approval
-    Own-->>AI: Approve deployment
-    AI->>Prod: Deploy fix to production (executed by AI, rollback available)
-    AI->>Mon: Verify recovery against baseline
-    Mon-->>AI: Baseline met and held
-    AI->>Own: Close incident with full audit log
-```
-
-### Preserving information through the lifecycle
-
-Every action the platform takes — what it retrieved, from where, what it decided, and why — is logged in detail, so the incident is fully reconstructable afterward and the platform's own performance can be evaluated. The platform should not assume the information it gathers is complete; where it is not, that gap itself should be visible.
-
-### Where humans must be in the loop
-
-Testing fixes in a sandbox is completely isolated and runs autonomously without human intervention. Of all the decision points in this journey, **the true choke point for irreversible risk is the production deployment (and code merge).** Human approval is requested strictly after sandbox testing has succeeded and before production deployment; once approved, deployment is executed by the AI platform.
-
-```mermaid
-flowchart LR
-    A["Detect"] --> B["Investigate"] --> C["Diagnose"] --> D["Propose fix"]
-    D --> E["Sandbox test"]
-    E --> HG{{"HUMAN GATE<br/>Approve production deployment"}}
-    HG --> F["AI deploys to prod"] --> V["Verify"] --> H["Close"]
-    subgraph Autonomous
-        A
-        B
-        C
-        D
-        E
+    Mon->>Ag: Alert: incident detected
+    Ag->>Ag: Deduplicate against active incidents
+    Ag->>Hum: Notify new incident (early impact summary)
+    Ag->>App: Gather read-only logs, metrics & deploy history
+    Ag->>Ag: Diagnose root cause & propose fix
+    Ag->>SB: Apply fix & run test suites (autonomous)
+    SB-->>Ag: Initial error gone & test suites passed
+    Ag->>Hum: Send report (Approve / Revise / Reject)
+    Hum-->>Ag: Approve
+    Ag->>Prod: Gradual rollout (rollback ready)
+    Ag->>Mon: Monitor baseline over agreed window
+    alt Metric decay detected
+        Ag->>Prod: Auto-rollback
+        Ag->>Hum: Notify rollback & re-open investigation
+    else Baseline held
+        Ag->>Hum: Close incident with full audit log
     end
-    style HG fill:#fde68a,stroke:#b45309,color:#000
 ```
 
 ---
 
-## 1.4 Core use cases
+## 4. Core Use Cases
 
-*Answers: Q1.9, Q1.10, Q1.11, Q1.12, Q1.13, Q1.14*
+*Addresses: Q1.9, Q1.10, Q1.11, Q1.12, Q1.13, Q1.14*
 
-1. **Immediate response to a new incident.** Identify the originating service, produce a fast consolidated summary rather than making the engineer wait for a full investigation, and identify the area of impact (how many services/systems are affected).
-2. **Investigation, not just explanation.** A plain debugging assistant can explain an error but can't act on it. This platform needs a **harness**: a component that can call tools, retrieve the codebase, and propose and test fixes in an isolated sandbox autonomously, with the reasoning component (the model) directing the harness rather than acting directly on production.
-3. **Tiered approval before production deployment.** Fixes are tested autonomously in a sandbox, but deployment to production requires human approval. Minor, reversible changes can be approved by the on-duty engineer directly; higher-risk changes need a named owner (with backup) and escalate if nobody responds in time. The platform should make explicit who is actually empowered to accept a given risk, since that isn't always the nominal application owner. Once approved, deployment is executed by the AI.
-4. **Independent verification of a repair.** The platform's own claim that something is fixed is not sufficient evidence. Recovery is confirmed against an agreed baseline (not just "the error stopped"), held for an agreed period, with human or automated-test validation before an incident is closed.
-5. **Honest behavior under incomplete telemetry.** When it cannot establish a root cause because evidence is incomplete, the platform says so explicitly, states what's missing and how confident it is, and asks for that specific missing information rather than guessing.
-6. **Going beyond suggestion to investigation, coordination, and verification.** This is the line between a debugging assistant and an engineering platform. The platform decides which tasks to hand off to automation versus keep with engineers, and a human stays accountable for outcomes even when the platform is the one that acted.
-
-```mermaid
-mindmap
-  root((AI SRE Platform))
-    UC1 Immediate response
-      Identify originating service
-      Fast consolidated summary
-      Area of impact
-    UC2 Investigation via harness
-      Call tools
-      Retrieve codebase
-      Propose and test fixes in sandbox
-      Model directs harness, not production
-    UC3 Tiered approval
-      Minor reversible: on-duty engineer
-      Higher risk: named owner plus backup
-      Escalate on no response
-    UC4 Independent verification
-      Agreed baseline
-      Held for agreed period
-      Human or automated test validation
-    UC5 Honest under incomplete telemetry
-      State what is missing
-      State confidence
-      Ask for specific data
-    UC6 Beyond suggestion
-      Investigation
-      Coordination
-      Verification
-      Human stays accountable
-```
-
-### Harness architecture (use case 2)
+| ID | Use Case | Key Behaviour & Outcome |
+|---|---|---|
+| **UC1** | **Alert Deduplication & Immediate Triage** | Deduplicate repeated alerts against active incidents; for new incidents, identify originating service, assess impact/load, and emit an early summary. |
+| **UC2** | **Autonomous Investigation & Sandbox Verification** | Gather read-only evidence, diagnose root cause, propose a fix, apply it in an isolated sandbox, and run test suites—without human babysitting. |
+| **UC3** | **Assisted Mode (Human-Executed Fix)** | Agent stops after evidence collection, diagnosis, and fix proposal; the human reviews and applies the change manually. |
+| **UC4** | **Full Agent Mode with Risk-Scaled Post-Sandbox Gate** | Human enters only after sandbox validation succeeds, choosing **Approve**, **Revise**, or **Reject**. Approval authority scales by risk, coverage, and reversibility (senior engineer / named risk-owner for irreversible or high-risk changes). |
+| **UC5** | **Gradual Rollout, Auto-Rollback & Independent Verification** | Roll out gradually where supported; auto-rollback and re-investigate on metric decay; close only after the agreed baseline holds over the agreed window. |
+| **UC6** | **Honest Behaviour Under Incomplete Telemetry** | When evidence is insufficient to establish root cause, state so explicitly, list what is missing, report confidence, and request the specific missing information rather than guessing. |
 
 ```mermaid
 flowchart LR
-    M["Reasoning component<br/>(the model)"] -- directs --> H["Harness"]
-    H --> T1["Tool calls"]
-    H --> T2["Codebase retrieval"]
-    H --> T3["Sandbox: propose and test fixes<br/>(autonomous)"]
-    H -. "no direct action without approval" .-> X["Production"]
-    T3 --> G{{"Human approval gate<br/>(deploy to production)"}}
-    G -- Approved --> D["AI executes deployment"] --> X
-    style X fill:#fecaca,stroke:#b91c1c,color:#000
+    A["Detect & Deduplicate"] --> B["Investigate & Propose"]
+    B --> M{"Operating Mode"}
+    M -- "UC3: Assisted Mode" --> H1["Human applies fix manually"]
+    M -- "UC4: Full Agent Mode" --> S["Autonomous Sandbox Test"]
+    S --> G{{"Single Human Gate<br/>(Approve / Revise / Reject)"}}
+    G -- "Lower risk / reversible" --> R1["Designated Engineer"]
+    G -- "Irreversible / high risk" --> R2["Senior Engineer / Risk-Owner"]
+    R1 --> P["UC5: Gradual Deploy, Watch & Verify"]
+    R2 --> P
     style G fill:#fde68a,stroke:#b45309,color:#000
 ```
 
-### Tiered approval model (use case 3)
-
-```mermaid
-flowchart TD
-    F["Proposed fix"] --> R{"Risk tier?"}
-    R -- "Minor and reversible" --> A1["On-duty engineer approves directly"]
-    R -- "Higher risk" --> A2["Named owner approves<br/>(with backup)"]
-    A2 --> W{"Response in time?"}
-    W -- No --> E["Escalate to next level"]
-    E --> A2
-    W -- Yes --> OK["Approved"]
-    A1 --> OK
-    A2 -. "Note: person empowered to accept risk<br/>may not be the nominal app owner" .-> N["Platform makes approver explicit"]
-```
-
-### Verification flow (use case 4)
-
-```mermaid
-flowchart LR
-    A["Fix deployed"] --> B["Compare metrics<br/>to agreed baseline"]
-    B --> C{"Baseline met?"}
-    C -- No --> D["Reopen investigation"]
-    C -- Yes --> E["Hold for agreed period"]
-    E --> F{"Human or automated<br/>test validation passes?"}
-    F -- No --> D
-    F -- Yes --> G(["Close incident"])
-    X["Platform's own claim of fixed"] -. "not sufficient alone" .-> C
-```
-
-### Honest behavior under incomplete telemetry (use case 5)
-
-```mermaid
-flowchart TD
-    A["Evidence gathered"] --> B{"Enough evidence to<br/>establish root cause?"}
-    B -- Yes --> C["Propose diagnosis with sources"]
-    B -- No --> D["State explicitly: cannot determine root cause"]
-    D --> E["List what is missing"]
-    E --> F["State confidence level"]
-    F --> G["Ask for the specific missing information"]
-    G --> A
-```
-
 ---
 
-## 1.5 Product boundaries
+## 5. Product Boundaries
 
-*Answers: Q1.11, Q1.19, Q1.22*
-
-- The platform **may** investigate, diagnose, propose fixes, and test fixes in an isolated sandbox autonomously (no human approval required to test in sandbox).
-- The platform **may not** merge code or deploy to production without explicit human approval — sandbox testing is autonomous, but production changes are strictly gated.
-- Minor, reversible changes may be approved by the on-duty engineer; anything above that risk tier requires a named owner or escalation.
-- Deployment to production is executed by the AI platform, but strictly *after* human approval.
-- Every proposed fix must be tested in a sandbox before any production deployment approval is requested.
-- Rollback must always be possible for any change the platform helps make.
-- The platform may not declare an incident resolved on the strength of its own claim alone — resolution requires independent verification against a baseline.
+*Addresses: Q1.11, Q1.19, Q1.22*
 
 ```mermaid
 flowchart LR
-    subgraph MAY["Platform MAY (autonomously)"]
-        M1["Investigate"]
-        M2["Diagnose"]
-        M3["Propose fixes"]
-        M4["Test fixes in sandbox"]
+    subgraph MAY["Agent MAY (Autonomous, No Babysitting)"]
+        M1["Detect & deduplicate alerts"]
+        M2["Gather read-only evidence & assess impact"]
+        M3["Propose diagnosis & fix"]
+        M4["Test fix & run suites in isolated sandbox"]
+        M5["Auto-rollback on post-deploy metric decay"]
     end
-    subgraph NEEDS["Requires human approval"]
-        N1["Deploy to production / Merge code"]
-        N2["Risk above minor tier:<br/>named owner or escalation"]
+    subgraph GATED["Requires Human Approval (Post-Sandbox)"]
+        G1["Deploy to production / merge code"]
+        G2["Lower-risk reversible: designated engineer"]
+        G3["Irreversible / high-risk: senior engineer"]
     end
-    subgraph NEVER["Platform MAY NOT"]
-        X1["Declare resolved on its own claim alone"]
-        X2["Make a change without rollback"]
-        X3["Deploy to prod without sandbox testing & human approval"]
+    subgraph PROHIBITED["Agent MAY NOT"]
+        X1["Deploy to prod without sandbox pass & approval"]
+        X2["Apply any change without rollback path"]
+        X3["Close incident on its own claim alone"]
     end
     style MAY fill:#bbf7d0,stroke:#15803d,color:#000
-    style NEEDS fill:#fde68a,stroke:#b45309,color:#000
-    style NEVER fill:#fecaca,stroke:#b91c1c,color:#000
+    style GATED fill:#fde68a,stroke:#b45309,color:#000
+    style PROHIBITED fill:#fecaca,stroke:#b91c1c,color:#000
 ```
+
+- **Autonomous (no babysitting):** Detect, deduplicate, gather read-only evidence, diagnose, propose fixes, test in an isolated sandbox, and auto-rollback if post-deploy metrics decay.
+- **Human-gated (post-sandbox only):** Merging code or deploying to production. No change bypasses sandbox verification. Approval authority scales by risk, coverage, and reversibility—with senior engineers / named risk-owners required for irreversible or high-risk changes.
+- **Prohibited:** Production deployment without prior sandbox validation and human approval; any change lacking a rollback path; closing an incident without holding the agreed baseline over the observation window.
 
 ---
 
-## 1.6 Success definition
+## 6. Success Definition
 
-*Answers: Q1.16, Q1.17, Q1.18*
+*Addresses: Q1.16, Q1.17, Q1.18*
 
-### Minimum viable scope (6-month / small-budget build)
+### Minimum Viable Product (6-Month / Small-Budget Scope)
 
-Apply a Pareto-style cut: build a **thin, working, end-to-end slice** through the full incident lifecycle (**detect → investigate → propose & sandbox test → approve → deploy → verify**) rather than full depth at every layer. The full set of capabilities in 1.4 is the target; the MVP should demonstrate the shape of all of them even if simplified.
+Apply a Pareto cut: build a **thin, working, end-to-end slice** across the core incident lifecycle (**Detect (+ basic dedup) → Investigate → Propose Diagnosis → Sandbox Test → Human Approve & Deploy → Verify (+ rollback on decay)**) rather than deep coverage of any single stage. Assisted Mode is naturally supported as an early exit after diagnosis/fix proposal.
 
 ```mermaid
 flowchart LR
-    D["Detect"] --> I["Investigate"] --> P["Propose & Sandbox Test"] --> A["Human Approve"] --> DP["AI Deploy"] --> V["Verify"]
-    note["MVP: thin slice across ALL stages<br/>breadth over depth"] -.-> D
+    D["Detect + Dedup"] --> I["Investigate"] --> P["Propose & Sandbox Test"] --> A["Human Approve"] --> DP["Gradual Deploy"] --> V["Verify / Rollback"]
+    note["MVP: Thin slice across ALL stages<br/>(breadth over depth)"] -.-> D
     note -.-> V
     style note fill:#e0e7ff,stroke:#4338ca,color:#000
 ```
 
-### Demonstration
+### End-to-End Stakeholder Demonstration
 
-Incident occurs → system detects and notifies → system investigates, proposes a fix, and tests it in sandbox (autonomously) → human reviews sandbox results and approves deployment → AI executes production deployment → recovery is verified against baseline → incident closes. This sequence, run live on the reference scenario, is the core demo.
+Run live on the Reference Scenario: HTTP 500s trigger an alert → agent deduplicates and opens incident → agent gathers read-only evidence and diagnoses the config change → agent applies fix in sandbox and passes test suites → human reviews report and approves → agent deploys to production → baseline holds over the observation window → incident closes with full audit log.
 
-### Measurable outcomes for management
-
-Outcomes fall into three buckets:
+### Measurable Outcomes for Management
 
 | Bucket | Metrics |
 |---|---|
-| **Time** | Time-to-resolve, downtime reduced, mean-time-to-recovery |
-| **Cost** | Engineering hours saved, estimated ROI |
-| **Resources** | Fewer people needed on-call for routine investigation |
+| **Time** | Time-to-resolve, downtime reduced, mean-time-to-recovery (MTTR) |
+| **Cost** | Engineering hours saved, estimated return on investment (ROI) |
+| **Resources** | Fewer engineers pulled into manual investigation and triage |
 
-Initial figures will be an approximation to justify the budget ask; actual performance is measured and compared against that approximation once the MVP is running.
-
-> **Open item:** the exact approximation numbers and management's bar for "worth investing in" are not yet known.
-
-```mermaid
-flowchart LR
-    E["Estimate figures<br/>(approximation for budget ask)"] --> B["Build MVP"]
-    B --> M["Measure actual performance"]
-    M --> C{"Actual vs estimate<br/>meets management bar?"}
-    C -- Yes --> Inv["Invest further"]
-    C -- No --> R["Revisit scope or approach"]
-```
+Initial estimates serve as the baseline to justify investment; actual MVP performance is measured against those estimates. *(Open item: exact target numbers and management's investment bar remain to be defined.)*
 
 ---
 
-## 1.7 Explicit non-goals
+## 7. Explicit Non-Goals
 
-- The platform does **not** act fully autonomously in production: it does not deploy, merge, or apply production changes without explicit human approval (autonomous action is safely confined to investigation, diagnosis, and sandbox testing; deployment is executed by AI only after human approval).
-- The platform does **not** treat a single, unverified success signal (including its own claim) as proof that an incident is resolved.
-- The platform does **not** attempt full-depth coverage of every capability in the first build — the MVP favors breadth across the lifecycle over depth in any one stage.
+- **No unsupervised production deployment:** The agent does not deploy, merge, or modify production without prior sandbox validation and explicit human approval.
+- **No continuous human babysitting:** Engineers are not required to supervise investigation or sandbox testing step-by-step; human review happens at the post-sandbox report gate (or when using Assisted Mode).
+- **No unverified minor-change bypass:** Reversible or lower-risk changes still go through sandbox testing and post-sandbox approval rather than skipping validation.
+- **No self-certified resolution:** The agent does not close an incident on its own claim alone; the agreed baseline must hold over the agreed window.
+- **No deep single-stage build in MVP:** The first release prioritizes end-to-end breadth across the lifecycle over depth in any one stage.
 
 ---
 
-## Incident lifecycle state model
-
-A consolidated view of the states an incident passes through, drawn from 1.3 to 1.5.
+## Incident Lifecycle State Model
 
 ```mermaid
 stateDiagram-v2
     [*] --> Detected
-    Detected --> Notified: alert routed, owner auto-assigned
-    Notified --> Escalated: no response in time
-    Escalated --> Notified
-    Notified --> Investigating: owner acknowledges
+    Detected --> Deduplicated: Matches active incident
+    Deduplicated --> [*]
+    Detected --> Investigating: New incident opened & team notified
+    Investigating --> NeedsMoreData: Evidence incomplete
+    NeedsMoreData --> Investigating: Missing info supplied
     Investigating --> DiagnosisProposed
-    Investigating --> NeedsMoreData: evidence incomplete
-    NeedsMoreData --> Investigating: missing info supplied
     DiagnosisProposed --> FixProposed
-    FixProposed --> SandboxTesting: auto-deploy to sandbox
-    SandboxTesting --> FixProposed: sandbox tests fail
-    SandboxTesting --> AwaitingDeployApproval: sandbox tests pass
-    AwaitingDeployApproval --> FixProposed: rejected by human
-    AwaitingDeployApproval --> Deployed: approved by human (deployed by AI)
-    Deployed --> Verifying
-    Verifying --> Closed: baseline met and independently verified
-    Verifying --> Investigating: baseline not met
+    FixProposed --> SandboxTesting: Apply fix & run suites in sandbox
+    SandboxTesting --> FixProposed: Sandbox failed (within retry limit)
+    SandboxTesting --> AwaitingHumanReview: Sandbox passed
+    AwaitingHumanReview --> FixProposed: Human requests Revise
+    AwaitingHumanReview --> HandedToHuman: Human chooses Reject
+    HandedToHuman --> [*]
+    AwaitingHumanReview --> Deployed: Human chooses Approve (gradual rollout)
+    Deployed --> Verifying: Watch agreed baseline window
+    Verifying --> RolledBack: Metric decay detected
+    RolledBack --> Investigating: Notify human & re-open
+    Verifying --> Closed: Baseline held for window
     Closed --> [*]
 ```
 
 ---
 
-## Assumptions carried forward (provisional)
+## Assumptions Carried Forward (Provisional)
 
-Per the acceptance checklist, every assumption needs a named owner and a condition for validation. Owners are still unassigned and need a name from the team before this artifact can be marked done.
-
-| Assumption | Status | Owner | Validation condition |
+| Assumption | Status | Owner | Validation Condition |
 |---|---|---|---|
-| A documented qualifying criteria for deciding whether an alert is worth solving already exists somewhere in the organization | Reclassified as **known, not assumption**, after Claude's challenge (see below) | Unassigned | Confirm against the target organization's actual documentation once one is chosen |
-| Existing incident history is relevant but may be incomplete or only partially cover "new" issue types | Provisional | Unassigned | Check completeness/quality of historical data once a real data source is available |
-| A named point of contact exists per application/service who can approve production changes | Provisional | Unassigned | Confirm org chart / on-call tooling for the target organization |
-| The team has the technical capability to deliver the MVP within the 6-month/budget window | Provisional | Unassigned | Revisit after MVP scope is finalized in Layer 6 (System Architecture) |
+| Documented qualifying criteria for deciding whether an alert is worth solving exist in the organization | Reclassified as **known, not assumption** | Unassigned | Confirm against the target organization's documentation once chosen |
+| Existing incident history is relevant but may be incomplete or only partially cover new issue types | Provisional | Unassigned | Check completeness/quality of historical data once a real data source is available |
+| Appropriate approvers (designated engineers and senior risk-owners) exist and are reachable asynchronously | Provisional | Unassigned | Confirm org chart and escalation policy for the target organization |
+| An isolated sandbox environment with representative test suites can reproduce production config failures | Provisional | Unassigned | Confirm sandbox parity in Layer 6 (System Architecture) |
+| Production supports gradual rollout and fast automated rollback on metric decay | Provisional | Unassigned | Confirm deployment capabilities in Layer 6 (System Architecture) |
 | Monitoring and logging exist for all components, though completeness is not guaranteed | Provisional | Unassigned | Confirm during Layer 7 (Data, APIs and Events) |
 
 ---
 
-## Where Claude and ChatGPT disagreed (and how it was resolved)
+## Key Disagreements & Resolutions (Claude vs. ChatGPT Review)
 
-1. **Whether a "qualifying criteria for deciding what's worth solving" is an assumption or a known fact.** ChatGPT treated it as an unverified assumption; Claude argued it's a knowable fact that should be checked rather than assumed, since such criteria exist in some form in any real organization. The team adopted Claude's framing and moved it from assumptions to knowns.
-2. **Whether approval should be a single fixed role or tiered by risk.** The team's original answer assumed a single named owner with backup; Claude proposed tiering by risk, letting the on-duty engineer approve minor reversible changes directly. The team adopted Claude's tiered version and folded in ChatGPT's point that whoever is empowered to accept risk may not be the formal owner.
-3. **How literally to take "the application owner is always the right approver."** Both models flagged this as weak; the team agreed and reworked the approval model in 1.4 and 1.5 accordingly.
-
-```mermaid
-flowchart LR
-    subgraph D1["Disagreement 1: qualifying criteria"]
-        A1["ChatGPT: unverified assumption"] --> R1["Resolved: known fact to verify<br/>(Claude's framing adopted)"]
-    end
-    subgraph D2["Disagreement 2: approval model"]
-        A2["Original: single named owner + backup"] --> R2["Resolved: tiered by risk<br/>+ risk-acceptor may not be owner"]
-    end
-    subgraph D3["Disagreement 3: owner always right approver?"]
-        A3["Both models: weak premise"] --> R3["Resolved: approval model reworked<br/>in 1.4 and 1.5"]
-    end
-```
+1. **Qualifying criteria (assumption vs. known):** ChatGPT treated alert-qualifying criteria as an unverified assumption; Claude argued such criteria exist in some form in any real organization and should be verified as a known fact. **Resolved:** Reclassified as a known fact to verify.
+2. **Approval model (fixed role vs. risk-scaled post-sandbox gate):** Original draft assumed a single named owner with backup; later discussion explored an on-duty minor-reversible bypass, which was **retired**. **Resolved:** Zero babysitting during investigation/sandbox; human enters once after sandbox success, with approval authority scaled by risk, coverage, and reversibility (senior engineer for irreversible or high-risk changes).
 
 ---
 
 ## Status
 
-Draft compiled from the team's recorded discussion and Claude/ChatGPT review.
-
-- **Required sections:** 7 of 7 drafted.
-- **Outstanding before this artifact can be marked done:**
-  - [ ] Assign owners to the assumptions above
-  - [ ] Cross-check that all 22 questions in this layer are covered by a section
-  - [ ] Get team sign-off
+- **Required sections:** 7 of 7 complete.
+- **Outstanding before sign-off:**
+  - [ ] Assign owners to the provisional assumptions above
+  - [ ] Confirm management's quantitative ROI/MTTR bar
+  - [ ] Team sign-off
 
 **Reviewed by:** _____________________ **Date:** _____________________
