@@ -1,4 +1,4 @@
-﻿# Layer 3 â€” Architecture & Design: Conversation Log
+# Layer 3 â€” Architecture & Design: Conversation Log
 
 | Questions | Agent Conversation Link / Summary | Approved Decision | Open Unknowns & Owner | Artifact Section |
 | :--- | :--- | :--- | :--- | :--- |
@@ -727,3 +727,20 @@
   * Evidence gaps and reason each gap exists.
   * Recommended next action for the human engineer.
 * **Constraint (PRD 1.3 & 1.5):** Platform proposes a resolution; a human must approve it before any action is taken. The platform never autonomously applies a fix.
+
+
+---
+
+## Layer 3 Review & Cross-Layer Conflict Resolutions (Approved Addendum)
+
+| Topic / Questions | Conflict / Gap Identified | Approved Resolution | Updated Artifact Sections |
+| :--- | :--- | :--- | :--- |
+| **Q3.1 & Scope § 2.2–2.3: Secret / `.env` Prohibition** | Earlier drafts listed `.env` as inspectable config, conflicting with strict confidentiality boundaries. | Raw `.env` files, credentials, private keys, and secret stores are **strictly prohibited**. Config diffs expose only allowlisted non-secret keys (YAML/JSON) and redacted key-change metadata. Out-of-scope explicitly includes browser/DNS/CDN/TLS, 4xx surges, external vendor outages, and blocked secret files. | `sre_fundamentals.md` § 3.2; `scope_and_constraints.md` § 2.2, § 2.3, § 2.6 |
+| **Q3.4 & Q3.5: Ingress API vs. Internal gRPC** | Proposing internal gRPC conflicted with Layer 2's **Modular Monolith** (Q2.10). | External callers use the **HTTP REST API Gateway**; internal modules communicate via **in-process Ports & Adapters calls** (no internal gRPC in MVP). Durable records stay in PostgreSQL, volatile state in session store, tokens in cookies. | `sre_fundamentals.md` § 3.2; `scope_and_constraints.md` § 2.2 |
+| **Q3.23 & Q3.2: CPU Saturation & Correlation vs. Causation** | High CPU (e.g., 85%) was confused with saturation, and traffic surges risked triggering premature "scale replicas" advice. | Saturation requires `Load Average > CPU Cores` AND `Run Queue Length > 0` (or cgroup throttling). Even when traffic surges without a deploy, CPU/traffic spikes are **correlating evidence only, never causation**—do not recommend scaling unless all code/dependency causes are ruled out by evidence. | `sre_fundamentals.md` § 3.4, § 3.7, § 3.9; `product_requirement.md` § 3 |
+| **Q3.6 & Q3.14: CI Pre-Deploy Check vs. Agent Sandbox & Auto-Rollback** | Two sandboxes were conflated, and Q3.14 log listed human re-approval inside rollback. | Renamed Q3.6 Step 3 to **CI Pre-Deploy Staging Check** vs. **Agent Incident Sandbox**. Forward deploys remain strictly behind the post-sandbox human gate; **auto-rollback on post-deploy decay is pre-authorized** and re-opens investigation. | `sre_fundamentals.md` § 3.6; `scope_and_constraints.md` § 2.3 |
+| **Q3.9 & Q3.15: Pre-Filter Triggers & Parallel Notification** | `>5%` impact lacked a volume floor, missed latency SLA breaches, and didn't specify parallel human notification on security/compliance alerts. | Pre-filter requires `error % + minimum volume floor`, critical path down, 100% down, or p95/p99 latency SLA breach. **Every declared incident (including security/compliance breaches) notifies humans upfront in parallel** while AI conducts read-only investigation/diagnosis/proposal. | `sre_fundamentals.md` § 3.1, § 3.10; `product_requirement.md` § 3 |
+| **Q3.12 & Q3.16: Categorical Confidence Labels** | Arbitrary `%` thresholds (`>70%`) are poorly calibrated for LLMs. | Replaced `%` thresholds with 3 evidence-backed labels: **`HIGH` (Confirmed)**, **`MEDIUM` (Plausible)**, and **`LOW / INCONCLUSIVE`**. | `sre_fundamentals.md` § 3.7, § 3.10 |
+| **Q3.17: Structured Logging Standard** | Schema lacked `environment` and `release_version` and assumed Day-1 full compliance. | Added `environment` and `release_version` (`commit_sha`), enforced `user_id` anonymization + secret redaction, and added Log Adapter normalization for legacy apps. | `sre_fundamentals.md` § 3.3 |
+| **Q3.33: Two-Part Windows & Pagination** | Unpaginated error queries risk rate limits and token budget exhaustion during 500 storms. | Enforced two-part baseline/incident time windows + **cursor pagination with hard caps** and signature deduplication in cheapest-first Step 4. | `sre_fundamentals.md` § 3.8 |
+| **Q3.36 & Q3.37: `WaitingForProvider` Wait & Resume** | Unconditional 15-min halt killed investigations during temporary monitoring outages when no human responded. | On monitoring outage with inconclusive fallback clues, **notify human immediately** and enter **`WaitingForProvider`** at `$0` LLM cost (excluded from 15-min active reasoning cap). Continue polling while the incident remains open and **auto-resume** if monitoring recovers. | `sre_fundamentals.md` § 3.10; `scope_and_constraints.md` § 2.4; `product_requirement.md` § 3 |

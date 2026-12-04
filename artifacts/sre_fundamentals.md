@@ -1,379 +1,206 @@
-# AI SRE Platform — Artifact 3: SRE Fundamentals & Systems Architecture
+# AI SRE Platform — Artifact 3: Incident and Evidence Catalog
 
-**Layer 3 — SRE Fundamentals & Operational Architecture** · Built from: [Artifact 1: Product Requirements Document](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/product_requirement.md) and [Artifact 2: Scope & Constraints](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/scope_and_constraints.md) · *Approved specifications compiled from team discussions, Claude & ChatGPT evaluations, and the Layer 3 Conversation Log*
+**Layer 3 — SRE Fundamentals** · Built from: [PRD](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/product_requirement.md), [Scope & Constraints](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/scope_and_constraints.md), [Layer 3 Log](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/conversation%20log/layer_3_conversation_log.md)
 
 ---
 
-## Executive Summary & Layer Alignment
+## 3.1 Initial Alert
+*Q3.9, Q3.10, Q3.31, Q3.33*
 
-Layer 1 defined the core incident investigation lifecycle, trust requirements, and human approval gates.  
-Layer 2 established the strict operational boundaries for the 6-month Minimum Viable Product (MVP): one engineering team, one cloud-hosted Python application, read-only telemetry, and single-tenant architecture.
+- **Intake:** Webhook push (real-time) + bounded REST pull (`API Gateway`).
+- **Scope:** MVP automated triage handles **5xx server errors** only (`4xx` surges and network drops escalate).
+- **Pre-Filter (\$0 LLM cost):** Deduplicate against active incidents first; declare only if $\ge 1$ condition holds; **notify humans in parallel on every declared incident** (including security/compliance breaches, while AI runs read-only investigation).
 
-**Layer 3 establishes the architectural, operational, and diagnostic fundamentals** that govern how the AI SRE platform interacts with production applications. It defines:
-1. The **exact request journey** and where the platform's diagnostic authority begins and ends.
-2. The **mechanics of failure**: distinguishing outages from latency degradation, memory leaks from traffic bursts, and correlation from causation.
-3. The **systematic investigation protocol**: hypothesis-driven reasoning, ordered evidence collection, and the 9-state incident machine.
-4. The **vendor-neutral integration fabric**: standardizing on OpenTelemetry, W3C headers, and the Ports & Adapters pattern.
+```text
+Alert --> Active-Incident Duplicate? --Yes--> Link & drop ($0)
+            | No
+            v
+     Pre-Filter ($0):
+       [1] Error % (>5%) + min volume floor
+       [2] Critical business path down (auth/checkout)
+       [3] Complete unavailability (0% success)
+       [4] Latency SLA breach (p95/p99 > threshold, even at 0% errors)
+       [5] Security / compliance breach
+            |-- None met --> Log & drop ($0)
+            +-- Any met  --> Open Incident + Parallel Human Notify (< 2m summary)
+```
+
+---
+
+## 3.2 Service Context
+*Q3.1–Q3.5, Q3.22*
 
 ```mermaid
 flowchart LR
-    L1["Layer 1: Problem Discovery<br/>(Core Lifecycle & Trust Needs)"] --> L2["Layer 2: Scope & Constraints<br/>(1 Team, 1 App, Python, Cloud, Monolith)"]
-    L2 --> L3["Layer 3: Architecture & SRE Fundamentals<br/>(Request Flow, Diagnostics, State Machine, Adapters)"]
-    L3 --> L4["Layer 4: Verification & Sandbox<br/>(Test Harness & Validation Gates)"]
-    style L1 fill:#e0f2fe,stroke:#0369a1,color:#000
-    style L2 fill:#fef3c7,stroke:#b45309,color:#000
-    style L3 fill:#f3e8ff,stroke:#6b21a8,color:#000
-    style L4 fill:#dcfce7,stroke:#15803d,color:#000
-```
-
----
-
-## Required Sections Compliance Checklist
-
-| Architecture Domain | Questions Answered | Primary Focus in this Document |
-| :--- | :--- | :--- |
-| **§ 1. Request Journey & Boundaries** | Q3.1, Q3.4, Q3.5 | Standard 9-step request flow, gateway ingress, and durable persistence vs session state. |
-| **§ 2. Concurrency & Resource Saturation** | Q3.2, Q3.23, Q3.24, Q3.25 | Worker load shedding, CPU run queue/load average, memory leak slopes, and queue lag metrics. |
-| **§ 3. Request Lifecycle & Error Taxonomy** | Q3.3, Q3.10, Q3.11, Q3.18, Q3.21 | 7-stage internal pipeline, 5xx clue rule, 40% partial failure clustering, and p95/p99 latency. |
-| **§ 4. Deployment Pipeline, Regression & Rollback** | Q3.6, Q3.7, Q3.8, Q3.14, Q3.26, Q3.27 | 4-phase canary pipeline, Git Bisect, config diff isolation, safe rollback sequence, and causation proof. |
-| **§ 5. Incident Lifecycle & State Machine** | Q3.9, Q3.13, Q3.15, Q3.16 | 5 pre-filter declaration triggers, Two-Track resolution, PRD state machine (autonomous sandbox, single deployment gate), and escalation ledger. |
-| **§ 6. Observability Telemetry Standards** | Q3.17, Q3.19, Q3.20, Q3.28, Q3.29, Q3.30 | JSON structured logs, OpenTelemetry + W3C context propagation, dual-role telemetry, and dashboard UX. |
-| **§ 7. Investigation Engine & Adapter Architecture** | Q3.12, Q3.31, Q3.32, Q3.33, Q3.34, Q3.35, Q3.36, Q3.37 | Hypothesis-driven loop, Ports & Adapters, ordered evidence gathering, resilience, and stop conditions. |
-
----
-
-## § 1. The Request Journey & Architectural Boundaries
-
-### 1.1 The Standard 9-Step Request Flow
-To prevent fragmented triage during an incident, all platform components adhere to a standardized 9-step map of request execution.
-
-```mermaid
-flowchart TD
-    A["1. Browser Navigation (URL Entry)"] --> B["2. DNS Resolution"]
-    B --> C["3. TLS / HTTPS Handshake"]
-    C --> D["4. CDN / Edge Cache"]
-    D --> E["5. Load Balancer / Gateway (Nginx)"]
-    E --> F["6. Python Application Server (Gunicorn)"]
-    F <--> G["7. Backend Database & Configuration (In Scope)"]
-    F --> H["8. HTTP Response Serialization"]
-    H --> I["9. Browser DOM Parsing & JS Execution"]
-
-    style E fill:#fef3c7,stroke:#b45309,color:#000
-    style F fill:#dcfce7,stroke:#15803d,color:#000
-    style G fill:#dcfce7,stroke:#15803d,color:#000
-```
-
-### 1.2 Diagnostic Scope (Layer 2 Guardrails)
-* **In-Scope for Automated Diagnosis (Steps 5–7):** The platform analyzes gateway logs, Python runtime exceptions, environment configurations (`.env`, YAML, JSON), and database connection telemetry accessed via the read-only monitoring tool.
-* **Out-of-Scope (Steps 1–4, 9):** Client-side JavaScript bundle crashes, DNS propagation delays, CDN cache poisoning, and expired TLS certificates. If telemetry demonstrates that a failure resides in these outer tiers, the platform logs:  
-  `"Failure point outside MVP diagnostic boundary (Client/Edge Tier)"` and immediately escalates to a human on-call engineer without guessing.
-* **The "Blank Screen" Symptom:** A blank screen indicates that a response arrived but was empty, malformed, or unhandled. In the **Reference Scenario**, a deployment changes a configuration parameter, causing the Python application to throw an unhandled exception (HTTP 500); if the client frontend lacks an error boundary, this manifests as a blank screen.
-
-### 1.3 Ingress & State Separation
-* **External Communication Component (Q3.4):** The **API Gateway / HTTP REST API Layer** is the sole communication interface exposed to external clients (monitoring webhooks, UI dashboard, CI/CD runners, and optional CLI). Direct access to internal modules or the database is strictly blocked.
-* **Persistence Hierarchy (Q3.5):**
-  1. *Database (PostgreSQL):* Manages permanent customer records, system state, and incident history across application restarts.
-  2. *Session Store (Memory/Redis):* Manages temporary interaction tokens during active user browsing; volatile across restarts.
-  3. *Browser Cookie:* Stores client-side session tokens; never stores durable profile data.
-
----
-
-## § 2. Concurrency, Load & Resource Saturation
-
-### 2.1 Component Responsibilities Under High Load (Q3.2)
-1. **Load Balancer:** Evenly distributes traffic across healthy application replicas; instantly evicts nodes failing active health checks.
-2. **Python Application Workers:** Run bounded concurrent worker pools; enforce request timeouts; shed excess load with graceful `HTTP 503 Service Unavailable` responses rather than crashing.
-3. **Database & Connection Pooling:** Implements connection pool ceilings to protect against thread starvation; utilizes indexes to bound query duration.
-4. **Asynchronous Background Queue:** Offloads long-running tasks (reports, email delivery) to workers so HTTP web threads remain responsive.
-5. **Rate Limiting:** Throttles abusive requests at the gateway before they consume application resources.
-
-### 2.2 CPU Saturation vs. High Utilization (Q3.23)
-* **The Saturation Rule:** CPU utilization reaching 85% is not inherently an incident. Saturation occurs when runnable tasks exceed available cores, causing requests to queue.
-* **Diagnostic Signature:**
-  $$\text{Load Average (1m, 5m, 15m)} > \text{Available CPU Cores} \quad \text{AND} \quad \text{CPU Run Queue Length} \gg 0$$
-* **Container Throttling:** For containerized workloads, check `container_cpu_cfs_throttled_periods_total`. A process capped by its cgroup limit causes latency spikes even when host CPU is idle.
-
-### 2.3 Memory Exhaustion, Leaks & Fixed Container Limits (Q3.24)
-* **The Container Memory Myth:** Docker containers **do not auto-scale memory**. Container memory limits (`mem_limit`) are hard ceilings set at provisioning.
-* **Diagnostic Signatures:**
-  1. *Memory Leak Pattern:* A monotonic, steady upward slope in memory consumption over hours during stable traffic.
-  2. *Garbage Collection Strain:* High GC pause frequency and prolonged pause durations as the runtime struggles to reclaim objects.
-  3. *Swap Disk Activity:* Rapid escalation in swap usage as the OS pages memory to disk—this is the final leading indicator before a crash.
-  4. *OOM Kill Termination:* Linux kernel invokes the Out-Of-Memory killer (`SIGKILL`), causing container exit code 137 and restart loops.
-
-### 2.4 Background Queue Backpressure (Q3.25)
-* **Queue Lag Metric:** While Queue Depth (total pending items) indicates backlog size, **Oldest Job Age** measures true SLA breach.
-* **Backpressure Threshold:** If $\text{Enqueue Rate} > \text{Dequeue Rate}$ persistently and Oldest Job Age exceeds threshold $T_{\text{max}}$, the platform alerts on worker starvation.
-
----
-
-## § 3. Request Lifecycle & Error Taxonomy
-
-### 3.1 The 7-Stage Internal Application Pipeline (Q3.3)
-When an HTTP request enters the Python application server, it must clear sequential checkpoints. A failure at any stage halts downstream execution:
-
-```mermaid
-flowchart TD
-    A["1. URL Routing & Dispatch"] -->|Failure: 404| R1["404 Not Found"]
-    A --> B["2. Authentication"]
-    B -->|Failure: 401| R2["401 Unauthorized"]
-    B --> C["3. Authorization & Permissions"]
-    C -->|Failure: 403| R3["403 Forbidden"]
-    C --> D["4. Input Validation & Sanitization"]
-    D -->|Failure: 400| R4["400 Bad Request"]
-    D --> E["5. Business Logic Execution"]
-    E -->|Unhandled Exception: 500| R5["500 Internal Server Error"]
-    E --> F["6. Dependency Interaction (DB / External API)"]
-    F -->|Timeout / Down: 502/503| R6["502 Bad Gateway / 503 Unavailable"]
-    F --> G["7. Error Translation, Structured Logging & Response"]
-```
-
-### 3.2 Error Classification & The 5xx Clue Rule
-* **4xx vs. 5xx Ownership:** 4xx errors reflect client-side protocol or input errors (the request was rejected). 5xx errors reflect server-side processing failures on an acceptable request.
-* **The 5xx Misconception:** An HTTP 500 is a symptom, **never immediate proof of a configuration bug**. While our Reference Scenario involves a configuration error, 500s can originate from database connection exhaustion, unhandled code exceptions, deadlocks, or bad third-party payloads. The platform treats 5xx status codes as **diagnostic clues, never conclusions**.
-* **MVP Scope Restriction:** Automated investigation in the MVP is restricted to **5xx server errors**. 4xx error surges (e.g., auth configuration failures) and network drops are escalated to human engineers.
-
-### 3.3 Partial Failures vs. Complete Outages (Q3.10)
-* **Verification Matrix:**
-  * *Complete Outage:* Overall error rate is 100%; health checks (`/health`) fail; all endpoints return errors uniformly.
-  * *Partial Failure / Degraded State:* Error rate is $<100\%$ (e.g. 40%); `/health` responds 200 OK; errors are **clustered** along specific endpoints (e.g. `/checkout` failing while `/catalog` succeeds) or specific geographic regions.
-
-### 3.4 Latency Degradation Incidents (Q3.11, Q3.21)
-* **Severity Characterization:** An 80x latency jump (100 ms $\rightarrow$ 8 seconds) is categorized as a **High-Severity Latency Incident**. Even with a 0% HTTP error rate, the application is functionally unusable due to client timeouts and user abandonment.
-* **Percentile Standard:** Mean (average) latency is prohibited for SLA tracking because it conceals outlier spikes. The platform monitors:
-  * **p50 (Median):** Typical user experience.
-  * **p95:** Experience for 95% of traffic.
-  * **p99:** Tail latency (worst 1% of transactions)—the primary leading indicator of systemic degradation.
-
----
-
-## § 4. Release Pipeline, Regression Isolation & Rollback
-
-### 4.1 The 4-Phase Canary Release Sequence (Q3.6)
-To satisfy Layer 2.6 and Layer 2.14, every production release must follow a controlled four-phase lifecycle:
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Dev as Engineer
-    participant Git as Git Repo
-    participant CI as CI Runner
-    participant SB as Isolated Sandbox
-    participant Prod as Production Host
-    participant Mon as Monitoring System
-    participant AI as AI SRE Platform
-
-    Dev->>Git: Push Code / Merge PR
-    Git->>CI: Trigger Pipeline Webhook
-    CI->>CI: Unit Tests & Static Analysis
-    CI->>CI: Build Immutable Docker Image
-    CI->>SB: Deploy Image to Sandbox
-    SB->>SB: Smoke Tests & Config Validation
-    Dev->>Prod: Human Gate Authorization
-    Prod->>Prod: Gradual Canary Rollout (10% Traffic)
-    Prod->>Mon: Emit Error & Latency Metrics
-    alt Metrics Healthy
-        Prod->>Prod: Promote to 100% Traffic
-    else Metrics Degrade
-        Mon->>AI: Trigger Alert (Incident Window Open)
-        AI->>Prod: Trigger Automated Canary Rollback
+    subgraph OOS["Out-of-Scope / Blocked"]
+        E["1-4, 9: Browser, DNS, TLS, CDN, 4xx"]
+        SEC["Raw .env, Secrets, Credentials (HARD BLOCK)"]
     end
+    subgraph INS["In-Scope (Read-Only, Steps 5-7)"]
+        S5["5. LB / Gateway"] --> S6["6. Python App"] <--> S7["7. DB Health & Allowlisted Config"]
+    end
+    E --> S5
+    style INS fill:#dcfce7,stroke:#15803d,color:#000
+    style OOS fill:#fee2e2,stroke:#b91c1c,color:#000
 ```
 
-### 4.2 Configuration vs. Application Code Isolation (Q3.7)
-In the Reference Scenario, source code is identical between builds, but behavior changes due to an environment variable change. The platform isolates this via a 4-step protocol:
-1. **Diff Configuration:** Ingest old vs. new environment values from the CI/CD deployment webhook.
-2. **Correlate Timestamp:** Verify error rate spiked at the precise second the configuration was applied while code commit remained identical.
-3. **Inspect Stack Traces:** Confirm log traces directly reference the modified configuration key (e.g., connection timeout or database URL).
-4. **Controlled Sandbox Revert:** Revert the variable in the isolated test sandbox; if health metrics recover, causality is proven.
-
-### 4.3 Systematic Regression Isolation & Git Bisect (Q3.8)
-When a deployment bundles multiple commits and introduces a failure:
-* *Small Release (1–2 commits):* Inspect the diff directly against log stack traces.
-* *Large Release (Many commits):* Execute an automated **Git Bisect** routine within the test sandbox, performing a binary search between the last known good commit and the current release until the breaking commit is isolated.
-
-### 4.4 Automated 5-Step Canary Rollback (Q3.14)
-* **The Layer 2 Assumption 5 Guardrail:** Automated rollback is an architecture-breaking assumption that must be validated in Sprint 3.
-* **Rollback Protocol:**
-  1. *Identify Baseline:* Retrieve commit SHA and deployment ID of previous stable release.
-  2. *Trigger via CI/CD:* Issue rollback deployment via pipeline API (never manual file editing).
-  3. *Autonomous Emergency Execution:* If post-deploy canary metrics degrade against baseline, the platform triggers automated rollback immediately without waiting for human re-approval (forward production deployments remain strictly behind the single human approval gate).
-  4. *Canary Rollback:* Shift traffic gradually (10% $\rightarrow$ 50% $\rightarrow$ 100%) to verify error recovery.
-  5. *Verify Recovery:* Compare error rates and p95 latency against pre-incident baselines before closing.
-
-### 4.5 Proving Causation vs. Mere Correlation (Q3.27)
-Simultaneous timing between a deploy and an error surge is a hypothesis, not proof. To confirm causation:
-1. Error logs must explicitly cite a modified code line or configuration key.
-2. Errors must begin precisely at deployment completion (not before).
-3. Sandbox rollback must successfully restore baseline health.
-4. Third-party factors (traffic spikes, external vendor outages) must be ruled out.
+- **7-Stage Internal Pipeline:** `1. Route (404)` $\rightarrow$ `2. Auth (401)` $\rightarrow$ `3. Authz (403)` $\rightarrow$ `4. Validate (400)` $\rightarrow$ `5. Business Logic (500)` $\rightarrow$ `6. Dependencies (500/502/503)` $\rightarrow$ `7. Log & Respond`. Early failure halts later steps; `5xx` is a **clue, never proof** of config error.
+- **Ingress & Monolith:** External callers hit one **HTTP REST API Gateway**; internal modules call each other **in-process** (Modular Monolith, **no internal gRPC**).
+- **State Split:** Relational DB (durable) vs. Session Store (volatile) vs. Cookie (session ID only).
+- **5 Severity Dimensions:** Endpoint criticality, error trend, user impact count, revenue loss (\$/min), and duration.
 
 ---
 
-## § 5. Incident Lifecycle & State Machine
+## 3.3 Logs
+*Q3.3, Q3.17, Q3.20*
 
-### 5.1 Deterministic Incident Declaration Triggers (Q3.9)
-Before invoking expensive LLM reasoning, the platform executes a lightweight, zero-cost pre-filter. An incident is declared only if at least one condition is met:
-1. **User Impact:** $>5\%$ of active users experiencing failed requests.
-2. **Critical Function Broken:** Core business pathways down (authentication, billing/payments).
-3. **Complete Unavailability:** Application returns 0 successful responses.
-4. **Security / Compliance Breach:** Exposure of sensitive customer data or active compliance violation.
-5. **SLA Breach:** Response duration or downtime exceeds contractual commitments.
+Logs capture **WHAT happened** (stack traces/context); metrics capture **HOW OFTEN** (scanning raw logs to count frequency is prohibited).
 
-### 5.2 Two-Track Incident Resolution (Q3.13)
-Once root cause is identified, the team executes two tracks in parallel:
-* **Track A: Immediate Service Mitigation (Stop the Bleeding):** Fast canary rollback, environment variable revert, or feature-flag disablement to restore user availability.
-* **Track B: Permanent Root-Cause Repair:** Develop a clean code/config patch on a sandbox branch, run regression tests, obtain human approval, and deploy.
-* **The Closure Rule:** *"Service Restored"* (Track A) and *"Incident Closed"* (Track B) are separate states. The incident remains open until Track B verifies baseline recovery.
-
-### 5.3 The PRD Incident State Machine (Q3.15)
-Every incident progresses through an authoritative state machine stored in an append-only PostgreSQL database table (Layer 2.21). 
-
-**Single Human Approval Gate Policy:** In accordance with Layer 2 constraints, **candidate fix generation and sandbox verification run completely autonomously** without proposing a fix to a human or requiring human intervention. Only *after* sandbox tests pass is the verified fix proposed to a human at the single production deployment gate (`AwaitingDeployApproval`):
-
-```mermaid
-stateDiagram-v2
-    [*] --> Detected
-    Detected --> Notified: Owner Assigned
-    Notified --> Investigating: Telemetry Ingested
-    Investigating --> DiagnosisProposed: Root Cause Hypothesized
-    DiagnosisProposed --> SandboxTesting: Generate & Test Candidate Fix in Sandbox
-    SandboxTesting --> AwaitingDeployApproval: Sandbox Tests Pass (Propose Verified Fix at Human Gate)
-    SandboxTesting --> Investigating: Sandbox Tests Fail (Refine Hypothesis)
-    AwaitingDeployApproval --> Deployed: Human Approves Deployment
-    AwaitingDeployApproval --> Investigating: Human Rejects / Modifies
-    Deployed --> Verifying: Canary Active
-    Verifying --> Closed: Baseline Met & Held
-    Verifying --> Investigating: Metrics Degrade (Auto-Rollback)
-    Closed --> [*]
-```
-
-### 5.4 Escalation Triggers & Handoff Contract (Q3.16)
-The AI SRE platform acts as the **first responder**. When it cannot resolve an incident, escalation to a human engineer is a primary product deliverable, not a failure.
-* **Escalation Triggers:**
-  1. *No Expertise / Inconclusive Evidence:* AI cannot confirm a hypothesis with $>70\%$ confidence.
-  2. *No Access / IAM Block:* Telemetry source requires higher permissions.
-  3. *Time Ceiling Reached:* Investigation reaches the 15-minute ceiling (Layer 2.18).
-* **Immutable Handoff Ledger:** The platform transfers a structured handover packet containing: telemetry gathered, hypotheses tested and ruled out, missing data, and reason for stopping. The incoming engineer never repeats already-completed work.
-
----
-
-## § 6. Observability Telemetry Standards
-
-### 6.1 Structured Event Logging Standard (Q3.17)
-All application events must emit structured JSON containing 8 mandatory fields:
 ```json
 {
   "timestamp": "2026-11-23T13:45:00.123Z",
   "log_level": "ERROR",
-  "service_name": "payment-service",
+  "service_name": "python-web-app",
+  "environment": "production",
+  "release_version": "a1b2c3d",
   "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
   "span_id": "00f067aa0ba902b7",
   "user_id": "usr_anon_98234",
-  "event_description": "Database query timed out during checkout execution",
-  "stack_trace": "File 'db/connection.py', line 84, in execute_query\\nTimeoutError: Connection timed out",
-  "context": {
-    "timeout_limit_seconds": 2,
-    "target_database": "orders_db"
-  }
+  "event_description": "Unhandled exception reading configuration value",
+  "stack_trace": "File 'app/config.py', line 42, in load_setting\nKeyError: 'TIMEOUT_MS'",
+  "context": { "endpoint": "/checkout", "http_status": 500 }
 }
 ```
 
-### 6.2 Logs vs. Metrics: Dual-Role Telemetry Model (Q3.20)
-* **Metrics (Aggregated Counters & Rates):** Ingested in real time; pre-computed; cheap to store and query. Used for **anomaly detection, error rate alerting, and SLA verification**.
-* **Logs (Discrete Event Records):** Detailed, line-by-line execution context; expensive to scan across historical windows. Used for **root-cause diagnosis and stack trace inspection**.
-
-### 6.3 Distributed Tracing: OpenTelemetry & W3C Context (Q3.19, Q3.30)
-* **Instrumentation SDK:** Applications standardize on **OpenTelemetry**.
-* **Context Propagation:** Services must forward the **W3C Trace Context** header (`traceparent`) on all outbound HTTP calls:
-  `traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`
-* **Journey Reconstruction:** Querying the shared `trace_id` reconstructs the multi-service dependency graph, isolating the exact hop where latency spiked or an error occurred.
-
-### 6.4 Metrics Collection & Dashboard Architecture (Q3.28, Q3.29)
-* **5 Core Metrics Engine Responsibilities:** 1. Instrument code, 2. Collect measurements, 3. Store time-series data, 4. Expose query API (PromQL/REST), 5. Evaluate alert rules continuously.
-* **Dashboard Capabilities:** Implements Layer 2.8 Web UI featuring time-series graphs, host CPU/RAM timelines, zoomable pre/post deploy windows, service filters, active incident state machine status, and one-click drill-down to underlying traces.
+- **Rules:** Anonymize `user_id`, redact secrets/PII before storage or LLM input, isolate `environment` (`production` vs. `sandbox`), and normalize legacy app logs via the Log Adapter (`request_id` fallback; `null` for missing fields).
 
 ---
 
-## § 7. Investigation Engine & Integration Architecture
+## 3.4 Metrics
+*Q3.11, Q3.18, Q3.20, Q3.21, Q3.23–Q3.25, Q3.28–Q3.29*
 
-### 7.1 Hypothesis-Driven Investigation Loop (Q3.12)
-The platform follows a rigorous 4-step scientific method:
-1. **Pattern Match:** Compare active telemetry against runbooks and past incident vectors.
-2. **Form Hypothesis:** Formulate a specific failure hypothesis with an explicit **Confidence Score** (e.g. *"Database connection exhaustion — 80% confidence"*).
-3. **Targeted Evidence Query:** Pull the exact metric or log line required to confirm or disprove the hypothesis (e.g. query connection pool saturation).
-4. **Iterate or Escalate:** If disproved, evaluate the next hypothesis. If all are disproved, declare an evidence gap and escalate to a human. Never hallucinate.
+| Signal | Standard / Threshold | Diagnostic Rule |
+| :--- | :--- | :--- |
+| **Error Rate** | $(\text{Failed} / \text{Total}) \times 100$ by endpoint/status | Tracks partial (clustered) vs. 100% outage (`/health` check) |
+| **Latency** | **p50, p95, p99** + TTFB *(averages banned)* | Detects slowdowns (e.g., $100\text{ ms} \rightarrow 8\text{ s}$) at `0%` errors |
+| **CPU Saturation** | `Load Avg > Cores` **AND** `Run Queue > 0` (or cgroup throttled) | High CPU % alone is healthy; **correlation $\ne$ causation** (don't blindly advise scaling unless code/DB causes are ruled out) |
+| **Memory / OOM** | Growth slope, GC pauses, swap, OOM kill (exit `137`) | Containers have **fixed** memory limits (no auto-scale) |
+| **Queue Lag** | Queue depth, enqueue vs. dequeue rate, **Oldest Job Age** | Oldest Job Age measures true SLA breach |
 
-### 7.2 The Adapter Pattern / Hexagonal Architecture (Q3.32)
-To preserve vendor neutrality and support sandbox testing, all external integrations implement the **Adapter Pattern (Ports and Adapters)**:
+- **Dashboard:** Loads in `< 3 s`; zoomable (5 min–30 days); per-service breakdown; drill-down to logs/traces.
+
+---
+
+## 3.5 Traces
+*Q3.19, Q3.30, Q3.33*
+
+```text
+Gateway (creates trace_id) --[traceparent header]--> Service A (span) --> Service B (span)
+```
+
+- **Standard:** **OpenTelemetry SDK** + **W3C `traceparent`** propagated on all outbound HTTP calls (never start a new root trace when `traceparent` exists).
+- **Usage:** Step 5 in cheapest-first collection—fetched only for sampled failing requests when logs are ambiguous.
+
+---
+
+## 3.6 Deployment Changes
+*Q3.6–Q3.8, Q3.14, Q3.26*
+
+- **Deploy Record (via automated CI/CD):** `timestamp`, `commit_sha`, `code_diff`, `sanitized_non_secret_config_diff` (raw `.env`/secrets blocked), `previous_stable_version_id`, `deployer`, `db_migrations` (backward-compatible).
+- **Two Distinct Sandboxes:** `CI Pre-Deploy Staging Check` (release pipeline) $\ne$ `Agent Incident Sandbox` (isolated ephemeral container for incident fix validation).
+- **Config vs. Code Isolation:** Diff non-secret config $\rightarrow$ match exact spike timestamp $\rightarrow$ confirm key in stack trace $\rightarrow$ test revert in Agent Sandbox. Use **Git Bisect** in sandbox for multi-commit releases.
+- **Rollout & Auto-Rollback:** Forward production deploys require the post-sandbox human gate; **post-deploy metric decay triggers pre-authorized auto-rollback** via CI/CD, notifies humans, and re-opens investigation.
+
+---
+
+## 3.7 Expected Root Cause
+*Q3.7, Q3.12, Q3.13, Q3.27*
+
+- **Reference Scenario Root Cause:** Recent CI/CD deploy changed a non-secret configuration value while code remained valid, causing unhandled `HTTP 500` exceptions.
+- **Correlation $\ne$ Causation:** Timing overlap (deploy + errors, or traffic spike + CPU saturation) is **correlating evidence only**. `HIGH` causal confidence requires direct proof (stack trace cites changed key/code, errors began at/after deploy, sandbox fix passes suites, alternatives ruled out).
+- **Two-Track Resolution:** **Track A** (immediate mitigation/rollback) restores availability; **Track B** (sandbox-tested permanent fix) closes the incident only after baseline holds.
+
+---
+
+## 3.8 Supporting Evidence
+*Q3.32–Q3.34*
+
+- **Ports & Adapters (in-process, vendor-neutral):** `get_logs(service, start, end, cursor, limit, filters)`, `get_metrics(...)`, `get_traces(trace_id)`.
+- **Two-Part Time Window + Pagination:** Compare baseline `[deploy - 30m, deploy]` vs. incident `[alert - 15m, now]` using **cursor pagination + hard item caps + signature deduplication** (prevents token/API blowups during 500 storms).
+
+```text
+Cheapest-First Order (stop advancing once root cause is confirmed):
+  1. Alert Metadata ($0) -> 2. Deploy Record -> 3. Aggregate Metrics
+  -> 4. Filtered/Paginated ERROR Logs -> 5. Sampled Traces -> 6. Runbooks -> 7. Evidence Gap Report
+```
+
+- **5 Ranked Deploy Confirmations (strongest first; #1 or #3 required with #2):** (1) Stack trace names changed code/config key, (2) First error at/after deploy, (3) Error specific to changed path, (4) Absent in pre-deploy baseline, (5) No concurrent infra/traffic/dependency event.
+
+---
+
+## 3.9 Contradicting Evidence
+*Q3.2, Q3.10, Q3.35*
+
+- **5 Ranked Deploy Disproofs (strongest first):** (1) Same errors existed **before** deploy, (2) Stack trace hits unchanged code/dependency, (3) All services degraded together (infra/network), (4) Config-only deploy vs. unrelated code failure, (5) Reproduces on build without deploy.
+- **Pivot Rule:** Immediately pivot to the next hypothesis (code/DB contention, traffic overload correlation, dependency outage, or out-of-scope edge tier) without prescribing unverified scaling actions.
+
+---
+
+## 3.10 Expected Escalation Behavior
+*Q3.12, Q3.15, Q3.16, Q3.36, Q3.37*
+
+### Categorical Confidence Labels *(replaces `%` thresholds)*
+
+| Label | Criteria | Action |
+| :--- | :--- | :--- |
+| **`HIGH`** | Direct causal link + timing + sandbox pass + alternatives ruled out | Send report to post-sandbox human gate (`Approve / Revise / Reject`) |
+| **`MEDIUM`** | Correlating timing/pattern, but no direct proof or sandbox pass yet | Gather targeted evidence / test; never claim causation |
+| **`LOW / INCONCLUSIVE`** | Missing/blocked telemetry, contradictions, or multiple uneliminated causes | Escalate with gap report (or enter `WaitingForProvider`) |
+
+### Provider Outage (`WaitingForProvider`) & Stop Triggers
+
+- **Provider Down:** Retry (`1s, 2s, 4s`) $\rightarrow$ pull fallback sources (CI/CD, Git, error webhook, cached data with staleness warning). If **inconclusive**: **notify human immediately** and enter **`WaitingForProvider`** (\$0 LLM cost, excluded from 15-min active reasoning cap). **Poll continuously while incident is open** and auto-resume if monitoring recovers.
+- **Active Stop Triggers:** `15-min active reasoning cap`, `hypothesis exhaustion / LOW`, `per-incident cost cap` (freeze + notify on-call), or `out-of-scope / blocked secret file`. Every stop emits an **Immutable Handoff Ledger** (hypotheses, evidence, gaps, next action).
+- **Risk-Scaled Post-Sandbox Gate (Zero Babysitting):** **Assisted Mode** stops after proposal for manual fix; **Full Agent Mode** gates production deploy on human `Approve / Revise / Reject` *after* sandbox passes (designated engineer for lower-risk reversible; **senior engineer / named risk-owner** for irreversible or high-risk).
 
 ```mermaid
-flowchart TD
-    subgraph Core ["AI SRE Investigation Core (Platform Domain)"]
-        Engine["Investigation Engine"]
-        Port["Telemetry Port Interface<br/>(get_logs, get_metrics, get_traces)"]
-        Engine --> Port
-    end
-
-    subgraph Adapters ["Tool-Specific Adapters"]
-        DD["Datadog Adapter"]
-        Prom["Prometheus Adapter"]
-        Sentry["Sentry Adapter"]
-        Mock["Sandbox Mock Adapter"]
-    end
-
-    Port --> DD
-    Port --> Prom
-    Port --> Sentry
-    Port --> Mock
-
-    style Core fill:#f3e8ff,stroke:#6b21a8,color:#000
-    style Adapters fill:#dcfce7,stroke:#15803d,color:#000
+stateDiagram-v2
+    [*] --> Detected
+    Detected --> Deduplicated: Active match ($0)
+    Deduplicated --> [*]
+    Detected --> Investigating: Pre-filter pass + parallel human notify
+    Investigating --> WaitingForProvider: Provider down & inconclusive (notify human)
+    WaitingForProvider --> Investigating: Provider recovers while open
+    WaitingForProvider --> Closed: Human closes / takes over
+    Investigating --> Escalated: 15m active cap / cost cap / LOW / OOS
+    Escalated --> [*]
+    Investigating --> SandboxTesting: Diagnosis + FixProposed
+    SandboxTesting --> SandboxTesting: Fail (retry within limit)
+    SandboxTesting --> AwaitingHumanReview: Pass (HIGH confidence)
+    AwaitingHumanReview --> SandboxTesting: Revise
+    AwaitingHumanReview --> Escalated: Reject
+    AwaitingHumanReview --> Deployed: Approve (gradual rollout)
+    Deployed --> Verifying: Watch baseline window
+    Verifying --> RolledBack: Decay (auto-rollback)
+    RolledBack --> Investigating: Notify & re-open
+    Verifying --> Closed: Baseline held
+    Closed --> [*]
 ```
-* **Swappability:** Swapping from Datadog to Prometheus requires changing an environment configuration parameter; zero core investigation logic is modified.
-
-### 7.3 External Error Tracking Integration (Q3.31)
-* **Dual Pattern:**
-  1. *Webhook Push:* Real-time alert intake when an unhandled exception spikes.
-  2. *REST API Pull:* On-demand, read-only extraction of stack traces and affected user counts bounded strictly to the incident window.
-
-### 7.4 Systematic 7-Step Evidence Collection Order (Q3.33)
-Evidence is gathered in a cost-optimized, cheapest-first sequence:
-1. **Alert Metadata:** Service name, alert rule, trigger timestamp, severity.
-2. **Deployment Record:** Commit SHA, author, code diff, config diff, deploy timestamp.
-3. **Time-Windowed Metrics:** Error rate, p95 latency, and volume ($t-30\text{m}$ to $t+15\text{m}$).
-4. **Error Logs:** Stack traces and failure logs within the incident window.
-5. **Distributed Traces:** Spans of failing transactions.
-6. **Historical Runbooks:** Past incident resolutions for LLM context.
-7. **Evidence Gap Report:** Mandatory formal statement declaring missing or inaccessible telemetry.
-
-### 7.5 Provider Outage Resilience (Q3.36)
-If the monitoring provider becomes unavailable during an investigation:
-1. Continue investigating using previously cached telemetry.
-2. Query alternative adapters (CI/CD webhooks, Git history, error tracking APIs).
-3. Dispatch an immediate alert to on-call engineers reporting the monitoring outage.
-4. Explicitly state the telemetry blind spot in all generated diagnostic reports. The platform **never fails silently**.
-
-### 7.6 Safe Stopping Conditions (Q3.37)
-The platform immediately halts autonomous reasoning and escalates when:
-1. **15-Minute Ceiling:** The hard time limit expires (Layer 2.18).
-2. **All Hypotheses Disproved:** Evidence eliminates all plausible causes.
-3. **Missing Data Inaccessible:** Crucial telemetry requires elevated permissions or is unavailable.
-4. **Cost Ceiling Hit:** Incident token budget limit is reached (Layer 2.16).
 
 ---
+Human can also choose takeover which stops the agent and human takerover then.
 
-## § 8. Layer 3 Requirements and Assumptions Register
+## Layer 3 Requirements & Assumptions Register
 
-| ID | Item Description | Type | Owner | Validation Condition & Deadline |
+| ID | Item | Type | Owner | Validation |
 | :--- | :--- | :---: | :---: | :--- |
-| **REQ-3.1** | Standardize on OpenTelemetry and W3C `traceparent` headers | Requirement | Tech Lead | Validated on multi-service test request in Sprint 2. |
-| **REQ-3.2** | Adapter Pattern enforced for all external telemetry and CI/CD tools | Requirement | Tech Lead | Mock adapters verified in sandbox testing (Sprint 2). |
-| **REQ-3.3** | 9-State Incident Machine stored in append-only PostgreSQL table | Requirement | Tech Lead | State transitions audit-verified in Sprint 2. |
-| **REQ-3.4** | Bounded dual integration for error tracking (Webhook push + API pull) | Requirement | DevOps Lead | Verified against staging Sentry instance in Sprint 3. |
-| **REQ-3.5** | Pre-filter drops non-qualifying alerts at \$0 LLM cost | Requirement | Tech Lead | Unit tested against 100 synthetic noisy alerts in Sprint 2. |
-| **ASM-3.1** | Target application emits structured JSON logs with Request/Trace IDs | Assumption | Tech Lead | Trigger config bug on test copy; verify log output (Sprint 2). |
-| **ASM-3.2** | Target CI/CD tool exposes queryable deployment diffs via webhook | Assumption | DevOps Lead | Ingest test deployment webhook payload in Sprint 3 (ADR-03). |
-| **ASM-3.3** | Target application supports automated canary rollback via pipeline | Assumption | DevOps Lead | Validate 1-click rollback on staging in Sprint 3 (Layer 2 Assumption 5). |
-| **ASM-3.4** | Monitoring tool provides p50/p95/p99 latency percentiles via API | Assumption | DevOps Lead | Query Prometheus/Datadog API for latency percentiles in Sprint 3. |
-| **ASM-3.5** | Target organization provides quantified SLA and user impact thresholds | Assumption | Eng Manager | Sign-off on incident declaration thresholds in Sprint 1 (ADR-04). |
+| **REQ-3.1** | OpenTelemetry + W3C `traceparent` propagation | Req | Tech Lead | Multi-service test (Sprint 2) |
+| **REQ-3.2** | In-process Ports & Adapters + paginated queries (no gRPC) | Req | Tech Lead | Mock adapter tests (Sprint 2) |
+| **REQ-3.3** | Append-only state machine incl. `WaitingForProvider` | Req | Tech Lead | Audit transition tests (Sprint 2) |
+| **REQ-3.4** | Hard block on `.env`, credentials & secrets | Req | Tech Lead | Negative security tests (Sprint 2) |
+| **REQ-3.5** | \$0 pre-filter/dedup + parallel human notify on every incident | Req | Tech Lead | 100-alert noise test (Sprint 2) |
+| **ASM-3.1** | Logs normalized by adapter (`environment`, `release_version`) | Asm | Tech Lead | Test copy fault run (Sprint 2) |
+| **ASM-3.2** | CI/CD exposes deploy & sanitized config diffs | Asm | DevOps | Webhook payload test (Sprint 3) |
+| **ASM-3.3** | App supports pre-authorized gradual/canary rollback | Asm | DevOps | Staging rollback test (Sprint 3) |
+| **ASM-3.4** | Monitoring API exposes p50/p95/p99 & paginated logs | Asm | DevOps | API query validation (Sprint 3) |
+| **ASM-3.5** | Org defines volume floor, latency SLA & criticality tags | Asm | Eng Mgr | Threshold sign-off (Sprint 1) |
