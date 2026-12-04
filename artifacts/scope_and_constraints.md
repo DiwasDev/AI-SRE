@@ -100,10 +100,10 @@ flowchart TD
 
 * **Programming Language & Configuration Support (Q2.2):**
   * **Any Language for Model Reasoning:** Because the underlying foundation model understands any programming language, the platform is not limited to Python for reading code, logs, or diagnosing issues.
-  * **Reference Scenario & Sandbox Focus:** The reference scenario and initial deterministic sandbox/test runners target **Python** (e.g., `3.11+`) and standard configuration formats (**YAML, JSON, and `.env`**), with decoupled execution runners allowing additional language runtimes to be plugged in incrementally (`[Provisional Assumption]`).
+  * **Reference Scenario & Sandbox Focus:** The reference scenario and initial deterministic sandbox/test runners target **Python** (e.g., `3.11+`) and allowlisted non-secret configuration formats (**YAML and JSON**), with decoupled execution runners allowing additional language runtimes to be plugged in incrementally (`[Provisional Assumption]`). **Raw `.env` files, credentials, and confidential/secret files are strictly prohibited from agent access.**
   * **Configuration Formats & Drift:** Configuration files and version drift are tracked risks.
 * **Platform Application Architecture — Modular Monolith (Q2.10):**
-  * Built as a **modular monolith**: a single deployable unit with decoupled internal modules for **detection, triage, fix, approval, and audit**.
+  * Built as a **modular monolith**: a single deployable unit with decoupled internal modules for **detection, triage, fix, approval, and audit** communicating via direct in-process calls (no internal gRPC in the MVP).
   * Distributed microservices are rejected for the MVP because network latency and distributed debugging defeat SRE tooling objectives.
   * The **test sandbox is the only separate, isolated environment**.
   * Microservices decomposition is deferred until multi-team independent scaling is required (`[Provisional Assumption]` that clean internal module interfaces enable future service extraction).
@@ -131,17 +131,17 @@ flowchart TD
   * Other monitoring platforms are out of scope.
 * **Telemetry & Data Access Boundary (Q2.5 & PRD § 1.3–1.4):**
   * Uses a **dedicated read-only service account** for the target app's logs, metrics, and traces, with **least-privilege permission scoping per data source** and queries bounded strictly to the target application and incident time window.
-  * **PII and secrets are sanitized prior to LLM processing**, and **all telemetry queries are audit-logged**.
+  * **Raw `.env` files, credentials, private keys, and secret stores are strictly prohibited**; **PII and secrets are redacted prior to LLM processing**, and **all telemetry queries are audit-logged**.
   * Self-hosting an LLM does not substitute for data access controls or PII sanitization.
   * **Incomplete Telemetry Behavior (PRD § 1.4 UC5):** When telemetry is incomplete, the platform explicitly states that it cannot establish a root cause, lists what is missing, reports its confidence level, and requests the missing information rather than guessing.
 * **CI/CD & Source Code Access Boundary (Q2.6):**
-  * Investigation is **strictly read-only** (correlating deploy timestamps, commit diffs, config changes, and rollback versions). Note that some configuration values may reside in environment variables or secret managers rather than Git.
+  * Investigation is **strictly read-only** (correlating deploy timestamps, commit diffs, sanitized non-secret config diffs, and rollback versions). Raw `.env` files and secret values are never exposed; sensitive key changes appear only as redacted key-change metadata.
   * Write access is restricted solely to creating **draft PRs / sandbox branches** for proposed fixes.
 * **Human-in-the-Loop Approval & Deployment Boundary (Q2.14 & PRD § 1.3–1.5):**
   * **Autonomous Sandbox Testing:** Proposing and testing fixes in the isolated sandbox runs autonomously with no human approval gate required.
   * **Mandatory Production Deployment Gate:** The AI is strictly forbidden from merging or deploying to production directly. Human authorization is required before production deployment and code merge.
-  * **Tiered Approver Accountability (PRD § 1.4 UC3 & § 1.5):** Minor, reversible changes may be approved by the on-duty engineer directly; higher-risk changes require a named owner (with backup) and escalate if nobody responds in time. The platform makes the risk-empowered approver explicit.
-  * **AI-Executed Canary Rollout & Rollback (Q2.14 & PRD § 1.5):** Once approved by a human, deployment is executed by the AI as a canary rollout with automated rollback ready (rollback must always be possible).
+  * **Risk-Scaled Post-Sandbox Approver Accountability (PRD § 4 & § 5):** Continuous babysitting and the minor-reversible bypass are retired; all fixes pass autonomous Agent Incident Sandbox validation first, then enter a single post-sandbox human gate (**Approve / Revise / Reject**) with authority scaled by risk, coverage, and reversibility (senior engineer / named risk-owner for irreversible or high-risk changes). Assisted Mode stops after diagnosis/fix proposal for manual human execution.
+  * **AI-Executed Gradual Rollout & Pre-Authorized Auto-Rollback (Q2.14 & PRD § 5):** Once approved by a human, deployment is executed by the AI as a gradual/canary rollout; if post-deploy metrics decay, **automated rollback is pre-authorized** (no waiting for human re-approval) and re-opens investigation.
 * **User Interfaces & Approval Gate UX (Q2.8):**
   * Core **HTTP API** + **lightweight single-page Web UI**.
   * Web UI displays: **incident timeline, root-cause evidence, human approval action buttons, recovery status, and audit log**.
@@ -196,7 +196,7 @@ flowchart TD
   * **Core Benchmark:** Investigation duration is bounded to **beat the human engineer baseline time** for incident diagnosis.
   * **Staged Execution Limits:**
     1. **Initial Evidence Digest:** Produced within **< 2 minutes** (aligned with PRD UC1 fast consolidated summary).
-    2. **Total Investigation Ceiling:** Capped at **15 minutes** (provisional, to be calibrated against human MTTR; `[Provisional Assumption]` that 15 minutes provides sufficient time for model inference and sandbox regression tests).
+    2. **Total Active Reasoning Ceiling:** Capped at **15 minutes** of active reasoning time (excluding `WaitingForProvider` pauses while polling an unavailable monitoring provider at \$0 LLM cost; `[Provisional Assumption]` that 15 minutes provides sufficient time for model inference and sandbox regression tests).
   * **Graceful Timeout Handover:** If the timeout expires, the platform escalates to a human engineer with **all evidence gathered so far, unresolved hypotheses, and confidence level**.
 
 ```mermaid
@@ -267,7 +267,7 @@ flowchart TD
 
 1. **No multi-organization or cross-team MVP deployment (Q2.1):** Multi-org and cross-team workflows are deferred post-MVP.
 2. **No cross-tenant data or RAG pooling (Q2.13):** Multi-tenancy is supported only with strict tenant isolation (`org_id` partitioning); pooled/shared data or RAG vector stores across organizations are prohibited.
-3. **No non-Python deterministic sandbox runners in initial reference build (Q2.2):** While the LLM can read and reason about any language, initial deterministic sandbox execution is scoped to Python (`3.11+`) and reference scenario configs (YAML, JSON, `.env`).
+3. **No non-Python deterministic sandbox runners in initial reference build (Q2.2):** While the LLM can read and reason about any language, initial deterministic sandbox execution is scoped to Python (`3.11+`) and allowlisted non-secret configs (YAML, JSON); raw `.env` and confidential/secret files are strictly prohibited.
 4. **No private infrastructure or local self-hosted LLMs (Q2.3):** MVP is strictly cloud-hosted.
 5. **No replacing existing monitoring or integrating multiple monitoring tools (Q2.4):** Integrates read-only with one existing monitoring tool.
 6. **No manual deployments (Q2.6):** Only automated CI/CD deployments are in scope.
