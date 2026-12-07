@@ -1,12 +1,12 @@
 # Layer 10 — Inference Engineering and Knowledge Retrieval: Conversation Log
 
 > **Context & Review Baseline:**
-> This conversation log records **approved** Layer 10 decisions (`Q10.1–Q10.28`, with `Q10.5` and `Q10.9` pending) for the AI SRE Platform, built from [Artifact 2: Scope and Constraints](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/scope_and_constraints.md), [Artifact 7: Data & Interface Specification](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/data_and_interface_specification.md), and [Artifact 9: Agent Design Specification](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/agent_design_specification.md).
+> This conversation log records **approved** Layer 10 decisions (`Q10.1–Q10.42`, with `Q10.5` and `Q10.9` pending) for the AI SRE Platform, built from [Artifact 2: Scope and Constraints](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/scope_and_constraints.md), [Artifact 7: Data & Interface Specification](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/data_and_interface_specification.md), and [Artifact 9: Agent Design Specification](file:///c:/Users/diwas/OneDrive/Desktop/Projects/ai-sre/artifacts/agent_design_specification.md).
 > **Output Deliverable:** Artifact 10 — Inference and Retrieval Specification *(to be generated after all Layer 10 questions are complete)*.
 
 ---
 
-## Master Layer 10 Decisions Index (`Q10.1–Q10.28`)
+## Master Layer 10 Decisions Index (`Q10.1–Q10.42`)
 
 ### Part A — Model Provider Architecture (`Q10.1–Q10.9`)
 
@@ -50,3 +50,22 @@
 | **Q10.26** | Distinguishing Input vs. Output Token Usage | Track **four buckets**: `input_tokens` (uncached), `cache_write_tokens`, `cache_read_tokens` (discounted, still counts toward context/cost), and `output_tokens` (including `reasoning_tokens` billed at output rate). | Prevents caching/reasoning billing surprises. |
 | **Q10.27** | Estimating and Controlling Inference Expenditure | Estimate expected spend via offline benchmark runs. **[REVISIT when creating Artifact 10]:** Reconcile USD-only cap preference vs. `Artifact 7 & 9`'s three simultaneous hard caps (`$20` USD, `500k` tokens, `50` calls in `incident_budgets`). | Deferred to Artifact 10 creation per user instruction. |
 | **Q10.28** | Establishing a Per-Incident Budget | Set per-incident budget (`$20` default) from **bottom-up** expected phase calls + retry headroom, bounded **top-down** by incident value and `org_monthly_budgets`. | Aligns with `Artifact 7 incident_budgets`. |
+| **Q10.29** | Cost Reservations Preventing Parallel Overruns | Before every model call, run an **atomic DB transaction** creating a `budget_reservations` hold (`RESERVED`, `3m` TTL) for worst-case estimated cost, verifying `spent + reserved + hold <= hard_cap_usd`; settle actual cost on completion. | Aligns with `Artifact 7 budget_reservations` (resolves streaming-check conflict). |
+| **Q10.30** | Global Concurrency Control | Enforce global concurrency via a **shared semaphore + distributed token-bucket rate limiter** (aligned to provider RPM/TPM quotas) backed by Temporal worker caps, plus exponential backoff with jitter on `429`s. | Prevents burst-load provider throttling. |
+| **Q10.31** | Per-Incident Concurrency Limit | Enforce a **per-incident in-flight semaphore** (`max_in_flight = 1` for sequential `Coordinator`, or `<= 2` if parallelized later) so one noisy incident cannot starve others. | Complements global pool for fairness. |
+| **Q10.32** | Enforcing Incident Execution Deadlines | Set an immutable wall-clock `deadline_at` at workflow start (Temporal `2h` workflow cap, `15m` triage ceiling); check `now < deadline_at` before every `ModelRequest` and transition to `Inconclusive` on expiry. | Aligns with `Artifact 9 § 9.10`. |
+| **Q10.33** | Request Timeout vs. Incident Deadline | Keep `request_timeout` (`2m` per HTTP attempt) separate from `incident_deadline` (`15m` / `2h`), clamping each attempt: `effective_timeout = min(request_timeout, deadline_at - now)`. | Prevents slow retries from exceeding incident SLA. |
+| **Q10.34** | Tracking Cumulative Token Consumption | Append per-attempt tokens + `step_role` (`HYPOTHESIS \| DIAGNOSIS \| CRITIC \| PATCH`) to `model_attempts`, and atomically increment `incident_budgets` (`org_monthly_budgets`) in the same settlement transaction. | Aligns with `Artifact 7` & `Artifact 9 § 9.3`. |
+| **Q10.35** | Accounting for Missing Usage Reports | When provider usage is absent on a completed/partial call, compute a conservative local tokenizer upper-bound estimate over `prompt_artifact` + output, mark `usage_estimated = true`, and reconcile later if billing data arrives. | Prevents undercounting in `incident_budgets`. |
+| **Q10.36** | Why Not Immediately Release Reserved Budget | Never release a `RESERVED` hold to `$0` when usage is unknown; keep it locked until confirmed or conservatively settled so concurrent/subsequent calls cannot double-spend past `hard_cap_usd`. | Prevents budget overdraft race condition. |
+| **Q10.37** | Controlling Retry Amplification | Centralize retries in **one layer** (`ModelGateway` owning `3` Claude + `2` GPT-4o attempts per `logical_call_id`), set SDK `max_retries=0` and Temporal non-retryable flags, and check `incident_budgets` before every retry. | Eliminates multiplicative `3x3x3` retry storms. |
+| **Q10.38** | Why Not Retry Permanent Auth Errors | Never retry permanent `4xx` errors (`401`, `403`, invalid `model_id`); fail fast, alert ops (`ProviderConfigError`), and transition to `Inconclusive`. Retry only transient errors (`429`, `5xx`, timeouts). | Avoids wasted calls and account lockouts. |
+| **Q10.39** | Risks of Automatic Cross-Provider Fallback | Cross-provider fallback risks prompt/schema drift, different cost/rate limits, secondary `429` overload, and vendor compliance expansion. Gate behind feature flag/circuit breaker and trigger only on outage/exhaustion (`5xx`/`429`/timeout), never `4xx`. | Nuances `Artifact 9 § 9.1` `Claude -> GPT-4o` failover. |
+
+### Part D — Retrieval Engineering (`Q10.40–Q10.42`)
+
+| Question | Topic | Approved Decision Summary | Cross-Layer Alignment & Notes |
+| :--- | :--- | :--- | :--- |
+| **Q10.40** | Making Internal Runbooks Available | Expose runbooks via read-only `lookup_runbooks` (`Tier 1`) backed by a scoped search index rather than stuffing static docs into prompts; retrieved steps remain advisory and must be verified against live telemetry. | Aligns with `Artifact 9 § 9.4`. |
+| **Q10.41** | How External Knowledge Retrieval Improves Responses | **RAG** grounds the LLM in private, fast-changing org SOPs and past incidents without fine-tuning, enabling immediate updates and verifiable source citations. | Avoids stale-parameter hallucinations. |
+| **Q10.42** | Document Ingestion Process | Build a deterministic **Extract → Normalize → Heading-Aware Chunk → Tag Metadata (`doc_id`, `sha256`, `revision_id`, `service_id`, `acl_scope`, `is_deleted`) → Versioned BM25 Index** pipeline for reproducible, permission-safe retrieval. | Feeds `Artifact 10 § 10.9, § 10.10`. |
