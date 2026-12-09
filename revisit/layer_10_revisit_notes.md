@@ -1,0 +1,10 @@
+# Layer 10 — Items Flagged to Revisit Later
+
+Short tracking list of design points explicitly marked for future revisit during Layer 10 review (`2026-12-09`).
+
+| ID | Area | Current Baseline | What Might Change Later | Source Questions |
+| :--- | :--- | :--- | :--- | :--- |
+| **REV-10.1** | **Multi-Cap vs. USD-Only Incident Budget** | `Artifact 7` (`incident_budgets`) and `Artifact 9 § 9.10` enforce three simultaneous hard caps: **`$20` USD**, **`500,000` tokens**, and **`50` model calls** per incident. | Revisit whether `500k` tokens and `50` calls should remain hard circuit-breakers alongside `$20` USD, or relax for multi-step Guided Random Access investigations once real incident cost profiles exist. | Q10.27, Q10.28 |
+| **REV-10.2** | **Guided Random Access (`Map + Seek`) Bounds** | Large-log tools return a bucketed index map (`total_pages`, `time_range`, `error_count_by_bucket`) + direct seek (`start_time`, `end_time`, `page`, `order`, `severity`) + `next_cursor` within `max_lines_per_call` limits. | Calibrate bucket granularity, `max_lines_per_call`, and max seek count per investigation round using benchmark traces. | Q10.57, Q10.61 |
+| **REV-10.3** | **Hybrid Retrieval (`BM25 + Dense Vector + RRF`)** | MVP uses zero-vector-DB **BM25** (`BM25 RunbookLookup`) for exact technical IDs, error codes, and deterministic debugging (`Q10.50`). | Enable parallel dense vector search (`ANN / HNSW`) + **Reciprocal Rank Fusion (RRF)** (`Q10.47–Q10.49`) if `Recall@10` on paraphrased symptom queries falls below target threshold. | Q10.42, Q10.47–Q10.50 |
+| **REV-10.4** | **Tinker Adapter & Rented-GPU Compliance Escape Hatch** | MVP uses external managed APIs (**Claude** primary, **GPT-4o** failover) with zero custom fine-tuning (`Artifact 2 Q2.11`). **Tinker** (`§ 10.4`) and **`vLLM` on rented cloud GPUs** (`Q10.4, Q10.7, Q10.8`) are isolated behind `ModelGateway`. | Activate Tinker post-MVP for small-router/critic distillation from `model_attempts`, or activate `vLLM` on rented GPUs only if an enterprise compliance policy forbids external APIs. | Q10.4, Q10.5, Q10.7, Q10.8 |
