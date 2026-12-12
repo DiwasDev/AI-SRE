@@ -1,1 +1,0 @@
-"""Isolated sandbox verification package."""
