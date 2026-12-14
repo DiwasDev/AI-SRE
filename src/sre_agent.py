@@ -76,7 +76,7 @@ def gemini_diagnose(evidence: dict[str, Any], previous_failures: list[str]) -> d
     if previous_failures:
         prompt += f"\nPrevious sandbox verification failures:\n{json.dumps(previous_failures, indent=2)}\n"
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
     body = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
