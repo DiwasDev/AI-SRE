@@ -1,0 +1,30 @@
+{
+  "task": "S2-YAML-DOCKER",
+  "gate": "unit",
+  "kind": "command",
+  "attempt": "f7d7ec3f-bfe8-4aba-80af-75ef19baac9d",
+  "command": "python -m unittest tests/test_sim_app.py tests/test_sre_agent.py tests/test_cli.py",
+  "started_at": "2026-12-14T13:10:00.705Z",
+  "observed_at": "2026-12-14T13:10:06.808Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "\r\nRun status: resolved | Trace: C:\\Users\\diwas\\AppData\\Local\\Temp\\tmpljxq2efl\\runs\\run-20261214T131005Z.json\r\n\r\nRun status: stopped_missing_evidence | Trace: C:\\Users\\diwas\\AppData\\Local\\Temp\\tmp6348rim2\\runs\\run-20261214T131006Z.json\r\n",
+  "stderr": "............\r\n----------------------------------------------------------------------\r\nRan 12 tests in 4.892s\r\n\r\nOK\r\n",
+  "failure": null,
+  "receipt": null,
+  "revision": {
+    "commit": "745002a4fd38f6907e57239caff0d28624fecfe0",
+    "dirty": true
+  },
+  "source_hash": "eaaa3f238bc8fe10e14b4e1f22a3f6286a69551e35d397342f6ebf04e1a0c8f9",
+  "before_hash": "eaaa3f238bc8fe10e14b4e1f22a3f6286a69551e35d397342f6ebf04e1a0c8f9",
+  "config_hash": "fdf64ac3b787c473c98c23e30fe3a16cdf12efb00c007da7267facbe639e5a26",
+  "environment": {
+    "node": "v26.13.0",
+    "platform": "win32",
+    "arch": "x64",
+    "verifier": "cbdddbf25e5ed5f3406b93881ae54f64d11a8c54f0bfe177d19d9d9946a6a971",
+    "variables": {}
+  },
+  "hash": "16d5e1ad783880a357f9fa0c505bd53c309d3ff5e65b7f6d08db2647841562a9"
+}

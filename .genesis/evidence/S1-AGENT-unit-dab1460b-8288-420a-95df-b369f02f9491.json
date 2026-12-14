@@ -1,0 +1,30 @@
+{
+  "task": "S1-AGENT",
+  "gate": "unit",
+  "kind": "command",
+  "attempt": "dab1460b-8288-420a-95df-b369f02f9491",
+  "command": "python -m unittest tests/test_sre_agent.py",
+  "started_at": "2026-12-12T17:10:25.611Z",
+  "observed_at": "2026-12-12T17:10:29.846Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "",
+  "stderr": ".....\r\n----------------------------------------------------------------------\r\nRan 5 tests in 2.811s\r\n\r\nOK\r\n",
+  "failure": null,
+  "receipt": null,
+  "revision": {
+    "commit": "4b0a5fc0d9420e75977d4b2e17ac8831d83c300d",
+    "dirty": true
+  },
+  "source_hash": "cd770b09bba7e2dc829049e1deaa4a8569fdc08d61eeda85a4e22c13e7ce87ac",
+  "before_hash": "cd770b09bba7e2dc829049e1deaa4a8569fdc08d61eeda85a4e22c13e7ce87ac",
+  "config_hash": "9fc80a92e810b94d8046cb73d16dd68e0fca6e293c2542c023651c5e489fc9c6",
+  "environment": {
+    "node": "v26.13.0",
+    "platform": "win32",
+    "arch": "x64",
+    "verifier": "cbdddbf25e5ed5f3406b93881ae54f64d11a8c54f0bfe177d19d9d9946a6a971",
+    "variables": {}
+  },
+  "hash": "52109e688f438754e718b39c3fe7addb55a3789c419e6221b17f9624a9ae8f7d"
+}

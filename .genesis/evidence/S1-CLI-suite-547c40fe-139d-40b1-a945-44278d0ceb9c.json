@@ -1,0 +1,30 @@
+{
+  "task": "S1-CLI",
+  "gate": "suite",
+  "kind": "command",
+  "attempt": "547c40fe-139d-40b1-a945-44278d0ceb9c",
+  "command": "python -m unittest discover -s tests",
+  "started_at": "2026-12-12T17:11:04.219Z",
+  "observed_at": "2026-12-12T17:11:11.553Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "\r\nRun status: resolved | Trace: C:\\Users\\diwas\\AppData\\Local\\Temp\\tmpooune8ak\\runs\\run-20261212T171106Z.json\r\n\r\nRun status: stopped_missing_evidence | Trace: C:\\Users\\diwas\\AppData\\Local\\Temp\\tmpwq_vle62\\runs\\run-20261212T171107Z.json\r\n",
+  "stderr": ".........\r\n----------------------------------------------------------------------\r\nRan 9 tests in 5.092s\r\n\r\nOK\r\n",
+  "failure": null,
+  "receipt": null,
+  "revision": {
+    "commit": "4b0a5fc0d9420e75977d4b2e17ac8831d83c300d",
+    "dirty": true
+  },
+  "source_hash": "73787a6e56e764701fccce7990ea38ad3b7041e7095f4b288ed9a41ddb2053c4",
+  "before_hash": "73787a6e56e764701fccce7990ea38ad3b7041e7095f4b288ed9a41ddb2053c4",
+  "config_hash": "d33a4d256595407bfb84d801854244a9121c7db5d3c9ddccae302ccfe1aaa3fc",
+  "environment": {
+    "node": "v26.13.0",
+    "platform": "win32",
+    "arch": "x64",
+    "verifier": "cbdddbf25e5ed5f3406b93881ae54f64d11a8c54f0bfe177d19d9d9946a6a971",
+    "variables": {}
+  },
+  "hash": "5f0928b044107bf447674e64dae51baff50ac8c3e2e078c696ec5be20fdd8890"
+}

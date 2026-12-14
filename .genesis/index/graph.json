@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 2,
+  "project": "ai-sre",
+  "revision": "745002a4fd38f6907e57239caff0d28624fecfe0",
+  "sourceHash": "f327aa57e2cead1c22bfadbcf9ede0180bd35b0d2aa43a55b856487b6d032124",
+  "provenance": {
+    "tool": "genesis-graphizer",
+    "method": "static-analysis",
+    "confidenceScale": "0..1"
+  },
+  "nodes": [
+    {
+      "id": "file:src/api.py",
+      "type": "file",
+      "label": "src/api.py",
+      "path": "src/api.py",
+      "language": "python",
+      "confidence": 1,
+      "extractor": "filesystem",
+      "contentHash": "f91ed68fc6e259e6e80d85e6b2a388d2222860218b3f50611a08f3d48fc1cfed"
+    },
+    {
+      "id": "file:src/cli.py",
+      "type": "file",
+      "label": "src/cli.py",
+      "path": "src/cli.py",
+      "language": "python",
+      "confidence": 1,
+      "extractor": "filesystem",
+      "contentHash": "675dca0266ccdb2532036900c0d56e3f113a7cde9d6a8ee8012c9ed1e4feb768"
+    },
+    {
+      "id": "file:src/sim_app.py",
+      "type": "file",
+      "label": "src/sim_app.py",
+      "path": "src/sim_app.py",
+      "language": "python",
+      "confidence": 1,
+      "extractor": "filesystem",
+      "contentHash": "12e54922c09a11a7c81d2155d309c20d5235ef7e1fd82b3ec44b054cd9779986"
+    },
+    {
+      "id": "file:src/sre_agent.py",
+      "type": "file",
+      "label": "src/sre_agent.py",
+      "path": "src/sre_agent.py",
+      "language": "python",
+      "confidence": 1,
+      "extractor": "filesystem",
+      "contentHash": "7f94cd29ec3abc45b45fce3e335f4e2ad6865983531aa0cd6f56e98a1c8e37ed"
+    },
+    {
+      "id": "file:tests/test_api.py",
+      "type": "file",
+      "label": "tests/test_api.py",
+      "path": "tests/test_api.py",
+      "language": "python",
+      "confidence": 1,
+      "extractor": "filesystem",
+      "contentHash": "6fde46fe281296809fd3cc736157ab72477b37fb6d90ad4a451e64a48a5a1591"
+    },
+    {
+      "id": "file:tests/test_cli.py",
+      "type": "file",
+      "label": "tests/test_cli.py",
+      "path": "tests/test_cli.py",
+      "language": "python",
+      "confidence": 1,
+      "extractor": "filesystem",
+      "contentHash": "2dee056ee2583766dfb31f4b803117b9188ebac5e20148f9709e7620c4567da2"
+    },
+    {
+      "id": "file:tests/test_sim_app.py",
+      "type": "file",
+      "label": "tests/test_sim_app.py",
+      "path": "tests/test_sim_app.py",
+      "language": "python",
+      "confidence": 1,
+      "extractor": "filesystem",
+      "contentHash": "27ef8e41f3e45b3d67cb081764bff148de0e259befbb9a5bf5800278d723df35"
+    },
+    {
+      "id": "file:tests/test_sre_agent.py",
+      "type": "file",
+      "label": "tests/test_sre_agent.py",
+      "path": "tests/test_sre_agent.py",
+      "language": "python",
+      "confidence": 1,
+      "extractor": "filesystem",
+      "contentHash": "06c259aacce724f1e13db53dbf87d28aaca096a1e2c28b38b083fa8b8a874369"
+    }
+  ],
+  "edges": [],
+  "warnings": [
+    "Python AST unavailable: Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases."
+  ],
+  "stats": {
+    "unresolvedCalls": 0
+  }
+}

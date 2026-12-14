@@ -1,0 +1,30 @@
+{
+  "task": "S2-FASTAPI",
+  "gate": "unit",
+  "kind": "command",
+  "attempt": "4c8ccf0e-f872-41b0-bf81-538f0d22026f",
+  "command": "python -m unittest discover -s tests",
+  "started_at": "2026-12-14T13:26:25.859Z",
+  "observed_at": "2026-12-14T13:26:40.668Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "\r\nRun status: resolved | Trace: C:\\Users\\diwas\\AppData\\Local\\Temp\\tmp12rcy2y3\\runs\\run-20261214T132634Z.json\r\n\r\nRun status: stopped_missing_evidence | Trace: C:\\Users\\diwas\\AppData\\Local\\Temp\\tmpownvi_2a\\runs\\run-20261214T132635Z.json\r\n",
+  "stderr": ".....................\r\n----------------------------------------------------------------------\r\nRan 21 tests in 8.523s\r\n\r\nOK\r\n",
+  "failure": null,
+  "receipt": null,
+  "revision": {
+    "commit": "745002a4fd38f6907e57239caff0d28624fecfe0",
+    "dirty": true
+  },
+  "source_hash": "5308bd034cb513b7985843fb15abf10f8ff8dcb5ec830c9d372c2c3331afd871",
+  "before_hash": "5308bd034cb513b7985843fb15abf10f8ff8dcb5ec830c9d372c2c3331afd871",
+  "config_hash": "1b35e000620cf1e43cba3f451affe22edfc43f3808f1f2d8be904afb380ef200",
+  "environment": {
+    "node": "v26.13.0",
+    "platform": "win32",
+    "arch": "x64",
+    "verifier": "cbdddbf25e5ed5f3406b93881ae54f64d11a8c54f0bfe177d19d9d9946a6a971",
+    "variables": {}
+  },
+  "hash": "655b5508da4126081fccd9d1fb62b0287ce2b641e1042f5ee651eef1bcbbc59f"
+}

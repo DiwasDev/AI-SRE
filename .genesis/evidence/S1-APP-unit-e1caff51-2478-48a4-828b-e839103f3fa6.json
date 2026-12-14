@@ -1,0 +1,30 @@
+{
+  "task": "S1-APP",
+  "gate": "unit",
+  "kind": "command",
+  "attempt": "e1caff51-2478-48a4-828b-e839103f3fa6",
+  "command": "python -m unittest tests/test_sim_app.py",
+  "started_at": "2026-12-12T17:08:17.470Z",
+  "observed_at": "2026-12-12T17:08:19.369Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "",
+  "stderr": "..\r\n----------------------------------------------------------------------\r\nRan 2 tests in 0.611s\r\n\r\nOK\r\n",
+  "failure": null,
+  "receipt": null,
+  "revision": {
+    "commit": "4b0a5fc0d9420e75977d4b2e17ac8831d83c300d",
+    "dirty": true
+  },
+  "source_hash": "3ef0fa8678d0588abb0f6bd382cce7302d7f791f4cbff28ef3e50a45bb9fa8d9",
+  "before_hash": "3ef0fa8678d0588abb0f6bd382cce7302d7f791f4cbff28ef3e50a45bb9fa8d9",
+  "config_hash": "1759be07a27b9f958559f978c3f36786703494b23512971ce234b850b38e4ca5",
+  "environment": {
+    "node": "v26.13.0",
+    "platform": "win32",
+    "arch": "x64",
+    "verifier": "cbdddbf25e5ed5f3406b93881ae54f64d11a8c54f0bfe177d19d9d9946a6a971",
+    "variables": {}
+  },
+  "hash": "e39929ca6ca16e337c01bc04d8d81af311b54b3fe41b3730a3e408fa8ac20630"
+}

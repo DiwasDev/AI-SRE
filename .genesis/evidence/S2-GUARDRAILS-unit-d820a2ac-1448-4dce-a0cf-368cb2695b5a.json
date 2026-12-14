@@ -1,0 +1,30 @@
+{
+  "task": "S2-GUARDRAILS",
+  "gate": "unit",
+  "kind": "command",
+  "attempt": "d820a2ac-1448-4dce-a0cf-368cb2695b5a",
+  "command": "python -m unittest tests/test_sre_agent.py",
+  "started_at": "2026-12-14T13:18:56.601Z",
+  "observed_at": "2026-12-14T13:19:02.578Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "",
+  "stderr": ".............\r\n----------------------------------------------------------------------\r\nRan 13 tests in 3.258s\r\n\r\nOK\r\n",
+  "failure": null,
+  "receipt": null,
+  "revision": {
+    "commit": "745002a4fd38f6907e57239caff0d28624fecfe0",
+    "dirty": true
+  },
+  "source_hash": "6378e7130bb2defadc18abaf8b92132e42b9951758fb4912a0d1c91a7b1ee756",
+  "before_hash": "6378e7130bb2defadc18abaf8b92132e42b9951758fb4912a0d1c91a7b1ee756",
+  "config_hash": "d28c19e760be5d34b13015dcfcbc07ee9ef54a9f0061fba3e1f31bbea2924d02",
+  "environment": {
+    "node": "v26.13.0",
+    "platform": "win32",
+    "arch": "x64",
+    "verifier": "cbdddbf25e5ed5f3406b93881ae54f64d11a8c54f0bfe177d19d9d9946a6a971",
+    "variables": {}
+  },
+  "hash": "a374bdc196408c0a34589e76ddb9bac7cbf1263651ba5a16b4095446f890e739"
+}

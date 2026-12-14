@@ -1,0 +1,13 @@
+digraph genesis {
+  rankdir=LR;
+  node [shape=box,fontname="system-ui"];
+  "file:src/api.py" [label="src/api.py",class="file"];
+  "file:src/cli.py" [label="src/cli.py",class="file"];
+  "file:src/sim_app.py" [label="src/sim_app.py",class="file"];
+  "file:src/sre_agent.py" [label="src/sre_agent.py",class="file"];
+  "file:tests/test_api.py" [label="tests/test_api.py",class="file"];
+  "file:tests/test_cli.py" [label="tests/test_cli.py",class="file"];
+  "file:tests/test_sim_app.py" [label="tests/test_sim_app.py",class="file"];
+  "file:tests/test_sre_agent.py" [label="tests/test_sre_agent.py",class="file"];
+
+}
