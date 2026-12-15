@@ -21,7 +21,7 @@ class CliTests(unittest.TestCase):
                     "--decision", "Approve",
                 ],
                 diagnose_fn=lambda ev, f: {
-                    "diagnosis": "Invalid tax_rate in config.json",
+                    "diagnosis": "Invalid tax_rate in config.yaml",
                     "citations": ["app.log", "deploy_history.json"],
                     "proposed_config": {"tax_rate": 0.08, "currency": "USD", "max_items": 20},
                 },

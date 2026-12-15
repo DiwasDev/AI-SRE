@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from src.sim_app import seed_scenario, start_server, stop_server
+from src.sim_app import save_config, seed_scenario, start_server, stop_server
 
 
 def _request(url: str, method: str = "GET", body: dict | None = None) -> tuple[int, dict]:
@@ -40,10 +40,7 @@ class SimAppTests(unittest.TestCase):
                 self.assertEqual(status, 500)
 
                 # Apply valid config and verify recovery.
-                (prod / "config.json").write_text(
-                    json.dumps({"tax_rate": 0.08, "currency": "USD", "max_items": 20}),
-                    encoding="utf-8",
-                )
+                save_config(prod, {"tax_rate": 0.08, "currency": "USD", "max_items": 20})
                 status, health = _request(f"{base_url}/health")
                 self.assertEqual(status, 200)
                 self.assertEqual(health["status"], "ok")
@@ -57,7 +54,8 @@ class SimAppTests(unittest.TestCase):
     def test_missing_evidence_omits_telemetry_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             prod = seed_scenario(Path(tmp), "missing_evidence")
-            self.assertTrue((prod / "config.json").exists())
+            self.assertTrue((prod / "config.yaml").exists())
+            self.assertFalse((prod / "config.json").exists())
             self.assertTrue((prod / "secrets.env").exists())
             self.assertFalse((prod / "app.log").exists())
             self.assertFalse((prod / "metrics.json").exists())
